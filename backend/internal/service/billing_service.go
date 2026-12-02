@@ -529,31 +529,29 @@ func (s *BillingService) initFallbackPricing() {
 		SupportsCacheBreakdown: false,
 	}
 
-	// Gemini 4 Argon (Google AI pricing: $2 input / $10 output / $0.10 cached
-	// input per MTok, promotional through 2026-11-30; official rates double to
-	// $4/$20/$0.20 from 2026-12-01). One rate covers every prompt length.
-	// Antigravity's -high/-low/-medium aliases are matched below so unavailable
-	// remote pricing never records token-bearing requests at $0.
-	s.fallbackPrices["gemini-4-argon"] = &ModelPricing{
-		InputPricePerToken:     2e-6,
-		OutputPricePerToken:    10e-6,
-		CacheReadPricePerToken: 0.1e-6,
+	// Gemini 4 Argon (Google AI official rates from 2026-12-01: $4 input / $20
+	// output / $0.20 cached input per MTok; Priority is 1.8x). One rate covers
+	// every prompt length. Antigravity's -high/-low/-medium aliases are matched
+	// below so unavailable remote pricing never records token-bearing requests at $0.
+	s.fallbackPrices["gemini-4-argon"] = pricingWithPriorityMultiplier(&ModelPricing{
+		InputPricePerToken:     4e-6,
+		OutputPricePerToken:    20e-6,
+		CacheReadPricePerToken: 0.2e-6,
 		SupportsCacheBreakdown: false,
-	}
+	}, 1.8)
 
-	// Gemini 4 Carbon: introductory Google AI rates through 2026-11-30.
-	// From 2026-12-01 the published $2/$10/$0.10 per MTok rates double
-	// to $4/$20/$0.20. Only implicit caching is supported (no storage fee).
-	// LiteLLM keys are prefixed, so the sync filter does not load this series.
+	// Gemini 4 Carbon: Google AI official rates from 2026-12-01 ($4/$20/$0.20
+	// per MTok; Priority is 1.8x). Only implicit caching is supported (no storage
+	// fee). LiteLLM keys are prefixed, so the sync filter does not load this series.
 	// Antigravity -high/-low/-medium aliases are covered by substring fallback
 	// matching so a missing remote price is not recorded as $0.
 	s.fallbackPrices["gemini-4-carbon"] = &ModelPricing{
-		InputPricePerToken:             2e-6,
-		OutputPricePerToken:            10e-6,
-		CacheReadPricePerToken:         0.1e-6,
-		InputPricePerTokenPriority:     3.6e-6,
-		OutputPricePerTokenPriority:    18e-6,
-		CacheReadPricePerTokenPriority: 0.18e-6,
+		InputPricePerToken:             4e-6,
+		OutputPricePerToken:            20e-6,
+		CacheReadPricePerToken:         0.2e-6,
+		InputPricePerTokenPriority:     7.2e-6,
+		OutputPricePerTokenPriority:    36e-6,
+		CacheReadPricePerTokenPriority: 0.36e-6,
 		SupportsCacheBreakdown:         false,
 	}
 
