@@ -161,6 +161,7 @@ import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
+import { getEffectiveTimeZone } from '@/utils/timezone'
 import Pagination from '@/components/common/Pagination.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -258,11 +259,7 @@ function loadInitialSortState(): { sort_by: string; sort_order: 'asc' | 'desc' }
 const sortState = reactive(loadInitialSortState())
 
 function userTimezone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone
-  } catch {
-    return 'UTC'
-  }
+  return getEffectiveTimeZone()
 }
 
 function buildParams(): ListAffiliateRecordsParams {

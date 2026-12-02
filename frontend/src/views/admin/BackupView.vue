@@ -376,6 +376,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api'
 import { useAppStore } from '@/stores'
+import { formatLocaleDateTime } from '@/utils/timezone'
 import type { BackupS3Config, BackupScheduleConfig, BackupRecord , BackupMonthlyArchiveConfig, ImageStorageConfig} from '@/api/admin/backup'
 import { useStepUp, isStepUpBlocked, isStepUpCancelled, stepUpBlockReason } from '@/composables/useStepUp'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
@@ -848,7 +849,7 @@ function formatDate(value?: string): string {
   if (!value) return '-'
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleString()
+  return formatLocaleDateTime(date)
 }
 
 onMounted(async () => {

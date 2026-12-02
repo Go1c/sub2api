@@ -100,6 +100,16 @@ export default {
         minutes: '{m}m',
         withSuffix: '{time} to lift'
       }
+    },
+    timezone: {
+      title: 'Display Timezone',
+      browser: 'Follow Browser',
+      beijing: 'Beijing Time',
+      utc: 'UTC',
+      losAngeles: 'US Pacific (Los Angeles)',
+      newYork: 'US Eastern (New York)',
+      tokyo: 'Tokyo Time',
+      london: 'London Time'
     }
   },
 

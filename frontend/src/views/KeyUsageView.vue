@@ -422,6 +422,7 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores'
 import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
+import { getDisplayTimeZoneOverride, getEffectiveTimeZone } from '@/utils/timezone'
 import Icon from '@/components/icons/Icon.vue'
 import { buildGatewayUrl } from '@/api/client'
 import { formatDateLocalInput } from '@/utils/format'
@@ -847,15 +848,14 @@ function formatDate(iso: string | null | undefined): string {
   if (!iso) return '-'
   const d = new Date(iso)
   const loc = locale.value === 'zh' ? 'zh-CN' : 'en-US'
-  return d.toLocaleDateString(loc, { year: 'numeric', month: 'long', day: 'numeric' })
+  const tz = getDisplayTimeZoneOverride()
+  return d.toLocaleDateString(loc, tz
+    ? { year: 'numeric', month: 'long', day: 'numeric', timeZone: tz }
+    : { year: 'numeric', month: 'long', day: 'numeric' })
 }
 
 function getBrowserTimezone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-  } catch {
-    return 'UTC'
-  }
+  return getEffectiveTimeZone()
 }
 
 // ==================== API Query ====================

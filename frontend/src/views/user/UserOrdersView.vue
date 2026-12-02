@@ -111,6 +111,7 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores'
 import { paymentAPI } from '@/api/payment'
+import { formatLocaleDateTime } from '@/utils/timezone'
 import { userAPI, type WalletTransaction } from '@/api/user'
 import { extractI18nErrorMessage } from '@/utils/apiError'
 import type { PaymentOrder } from '@/types/payment'
@@ -146,7 +147,7 @@ const walletColumns = computed((): Column[] => [
   { key: 'amount', label: t('payment.walletDebits.amount') },
 ])
 
-function formatWalletDate(dateStr: string) { return new Date(dateStr).toLocaleString() }
+function formatWalletDate(dateStr: string) { return formatLocaleDateTime(new Date(dateStr)) }
 function formatWalletAmount(amount: number) { return `$${Number(amount).toFixed(2)}` }
 
 const statusFilters = computed(() => [

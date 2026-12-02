@@ -307,6 +307,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { opsAPI, type OpsUserRequestCapture, type OpsUserRequestMonitor } from '@/api/admin/ops'
 import { useAppStore } from '@/stores'
+import { formatLocaleDateTime } from '@/utils/timezone'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -502,7 +503,7 @@ function formatDate(value?: string | null) {
   if (!value) return '-'
   const d = new Date(value)
   if (Number.isNaN(d.getTime())) return value
-  return d.toLocaleString()
+  return formatLocaleDateTime(d)
 }
 
 function monitorExportFilename(monitor: OpsUserRequestMonitor) {
