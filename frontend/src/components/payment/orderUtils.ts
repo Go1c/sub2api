@@ -26,11 +26,13 @@ export function statusBadgeClass(status: string): string {
   return STATUS_BADGE_MAP[status] || 'badge-secondary'
 }
 
+import { formatLocaleDateTime } from '@/utils/timezone'
+
 export function canRefund(status: string): boolean {
   return REFUNDABLE_STATUSES.includes(status)
 }
 
 export function formatOrderDateTime(dateStr: string): string {
   if (!dateStr) return '-'
-  return new Date(dateStr).toLocaleString()
+  return formatLocaleDateTime(new Date(dateStr))
 }

@@ -124,8 +124,8 @@ pipeline {
             --build-arg VERSION="${STACK}" \
             --build-arg COMMIT="${SHA}" \
             --build-arg DATE="${DATE}" \
-            --build-arg GOPROXY=https://proxy.golang.org,direct \
-            --build-arg GOSUMDB=sum.golang.org \
+            --build-arg GOPROXY="${SUB2API_GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct}" \
+            --build-arg GOSUMDB="${SUB2API_GOSUMDB:-sum.golang.google.cn}" \
             --build-arg GOLANG_IMAGE=golang:1.27.4-alpine \
             --build-arg NODE_OPTIONS=--max-old-space-size=2048 \
             --build-arg CI_INLINE_TYPECHECK=0 \

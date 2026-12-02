@@ -7,6 +7,7 @@
 
 import type { OpsSeverity } from '@/api/admin/ops'
 import { formatBytes } from '@/utils/format'
+import { getDatePartsInDisplayTimeZone } from '@/utils/timezone'
 
 export function getSeverityClass(severity: OpsSeverity): string {
   const classes: Record<string, string> = {
@@ -30,7 +31,8 @@ export function truncateMessage(msg: string, maxLength = 80): string {
 export function formatDateTime(dateStr: string): string {
   const d = new Date(dateStr)
   if (Number.isNaN(d.getTime())) return ''
-  return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`
+  const p = getDatePartsInDisplayTimeZone(d)
+  return `${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`
 }
 
 export function sumNumbers(values: Array<number | null | undefined>): number {
@@ -77,11 +79,12 @@ export function formatHistoryLabel(date: string | undefined, timeRange: string):
   if (!date) return ''
   const d = new Date(date)
   if (Number.isNaN(d.getTime())) return ''
+  const p = getDatePartsInDisplayTimeZone(d)
   const minutes = parseTimeRangeMinutes(timeRange)
   if (minutes >= 24 * 60) {
-    return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+    return `${p.month}-${p.day} ${p.hour}:${p.minute}`
   }
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  return `${p.hour}:${p.minute}`
 }
 
 export function formatByteRate(bytes: number, windowMinutes: number): string {

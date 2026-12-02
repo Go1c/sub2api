@@ -4,6 +4,7 @@
  */
 
 import { i18n, getLocale } from '@/i18n'
+import { getDisplayTimeZoneOverride } from '@/utils/timezone'
 
 /**
  * 格式化相对时间
@@ -118,7 +119,9 @@ export function formatDate(
   if (isNaN(d.getTime())) return ''
 
   const locale = localeOverride ?? getLocale()
-  return new Intl.DateTimeFormat(locale, options).format(d)
+  const timeZone = options.timeZone ?? getDisplayTimeZoneOverride()
+  const resolvedOptions = timeZone ? { ...options, timeZone } : options
+  return new Intl.DateTimeFormat(locale, resolvedOptions).format(d)
 }
 
 /**

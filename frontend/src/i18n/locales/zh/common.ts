@@ -100,6 +100,16 @@ export default {
         minutes: '{m}m',
         withSuffix: '{time} 后解除'
       }
+    },
+    timezone: {
+      title: '显示时区',
+      browser: '跟随浏览器',
+      beijing: '北京时间',
+      utc: '协调世界时 (UTC)',
+      losAngeles: '美西时间 (洛杉矶)',
+      newYork: '美东时间 (纽约)',
+      tokyo: '东京时间',
+      london: '伦敦时间'
     }
   },
 

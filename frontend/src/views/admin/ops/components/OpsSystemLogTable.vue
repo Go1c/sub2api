@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { opsAPI, type OpsRuntimeLogConfig, type OpsSystemLog, type OpsSystemLogSinkHealth } from '@/api/admin/ops'
 import Pagination from '@/components/common/Pagination.vue'
 import Select from '@/components/common/Select.vue'
+import { formatLocaleDateTime } from '@/utils/timezone'
 import { useAppStore } from '@/stores'
 
 const appStore = useAppStore()
@@ -107,7 +108,7 @@ const formatTime = (value: string) => {
   if (!value) return '-'
   const d = new Date(value)
   if (Number.isNaN(d.getTime())) return value
-  return d.toLocaleString()
+  return formatLocaleDateTime(d)
 }
 
 const getExtraString = (extra: Record<string, any> | undefined, key: string) => {

@@ -54,6 +54,7 @@ async function mountHeader() {
         AnnouncementBell: true,
         Icon: true,
         LocaleSwitcher: true,
+        TimezoneSwitcher: true,
         RouterLink: RouterLinkStub,
         SubscriptionProgressMini: true
       }

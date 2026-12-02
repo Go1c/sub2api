@@ -442,6 +442,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
+import { formatDateYMDInDisplayTimeZone } from '@/utils/timezone'
 
 const { t } = useI18n()
 import { adminAPI } from '@/api/admin'
@@ -513,10 +514,8 @@ let balanceSummaryLoadSeq = 0
 const rankingLimit = 12
 const balanceRankingLimit = 20
 
-// Helper function to format date in local timezone
-const formatLocalDate = (date: Date): string => {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-}
+// Helper function to format date in the active display timezone
+const formatLocalDate = (date: Date): string => formatDateYMDInDisplayTimeZone(date)
 
 const getLast24HoursRangeDates = (): { start: string; end: string } => {
   const end = new Date()

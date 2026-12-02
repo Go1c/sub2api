@@ -47,6 +47,7 @@ import { useI18n } from 'vue-i18n'
 import type { PaymentOrder } from '@/types/payment'
 import type { Column } from '@/components/common/types'
 import DataTable from '@/components/common/DataTable.vue'
+import { formatLocaleDateTime } from '@/utils/timezone'
 import OrderStatusBadge from '@/components/payment/OrderStatusBadge.vue'
 
 const { t } = useI18n()
@@ -57,7 +58,7 @@ const props = defineProps<{
   showUser?: boolean
 }>()
 
-function formatDate(dateStr: string) { return new Date(dateStr).toLocaleString() }
+function formatDate(dateStr: string) { return formatLocaleDateTime(new Date(dateStr)) }
 
 const columns = computed((): Column[] => {
   const cols: Column[] = [
