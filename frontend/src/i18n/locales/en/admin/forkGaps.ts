@@ -46,6 +46,8 @@ export default {
             cacheWrite12hPrice: 'Cache Write (12h)',
             cacheWrite12hPriceShort: 'Cache W 12h',
             cacheWrite1hPriceShort: 'Cache W 1h',
+            exposeResponseModel: 'Show Actual Model to Users',
+            exposeResponseModelHint: 'When enabled, users can see both the requested model and the actual response model in their usage records (the intermediate mapping chain stays hidden).',
             imageInputPrice: 'Image input price'
           },
       noGroupsSelected: 'No groups selected'
@@ -266,8 +268,19 @@ export default {
           },
       weeklyLimitResetSuccess: 'Weekly usage limit reset successfully'
     },
+  proxies: {
+      lastCheckedAt: 'Checked {time}',
+      selectorAccountCount: '{count} account | {count} accounts',
+      selectorAccountCountTitle: 'Accounts currently using this proxy'
+    },
+  riskControl: {
+      action: {
+            imageSafety: 'Image safety rejection'
+          }
+    },
   usage: {
       billingModeVideo: 'Video',
+      username: 'Username',
       tokenRanking: {
             subtitle: 'Per-user token usage for the current filters and time range',
             rowHint: "Click to view this user's usage details",

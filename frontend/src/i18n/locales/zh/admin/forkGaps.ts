@@ -46,6 +46,8 @@ export default {
             cacheWrite12hPrice: '缓存写入（12h）',
             cacheWrite12hPriceShort: '缓存写 12h',
             cacheWrite1hPriceShort: '缓存写 1h',
+            exposeResponseModel: '向用户显示实际模型',
+            exposeResponseModelHint: '开启后，用户可在使用记录中看到请求模型与实际响应模型（不包含中间映射链）。',
             imageInputPrice: '图片输入单价'
           },
       noGroupsSelected: '未选择分组'
@@ -266,8 +268,19 @@ export default {
           },
       weeklyLimitResetSuccess: '周限用量已重置'
     },
+  proxies: {
+      lastCheckedAt: '检测于 {time}',
+      selectorAccountCount: '{count} 个账号',
+      selectorAccountCountTitle: '当前绑定此代理的账号数'
+    },
+  riskControl: {
+      action: {
+            imageSafety: '生图安全拒绝'
+          }
+    },
   usage: {
       billingModeVideo: '按次(视频)',
+      username: '用户名',
       tokenRanking: {
             subtitle: '按当前筛选与时间范围统计每个用户的 Token 用量',
             rowHint: '点击查看该用户的用量明细',
