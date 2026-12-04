@@ -455,6 +455,9 @@ func openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx context.Con
 	if requireCompact && openAICompactSupportTier(account) == 0 {
 		return "compact_unsupported"
 	}
+	if !account.SupportsOpenAIImageGenerationRouting(OpenAIImageGenerationIntentFromContext(ctx) || isOpenAIImageGenerationModel(requestedModel)) {
+		return "image_generation_routing_mismatch"
+	}
 	if vetoed, reason := openAIImageSizeVetoReason(ctx, account); vetoed {
 		return reason
 	}

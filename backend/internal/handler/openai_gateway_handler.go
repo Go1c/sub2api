@@ -676,7 +676,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	imageSize := ""
 	if imageSizeRouted {
 		imageSize = service.OpenAIResponsesImageRequestSize(body)
-		c.Request = c.Request.WithContext(service.WithOpenAIImageSizeRouting(c.Request.Context(), imageSize))
+		c.Request = c.Request.WithContext(service.WithOpenAIImageSizeRouting(service.WithOpenAIImageGenerationIntent(c.Request.Context()), imageSize))
 	}
 
 	// 分组利润控制：请求级装配定价上下文——pricingAt 固定本请求的
