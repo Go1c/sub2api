@@ -82,6 +82,7 @@ type Handlers struct {
 	UserAccessToken  *UserAccessTokenHandler
 	ModelMarket      *ModelMarketHandler
 	DesktopHandoff   *DesktopPaymentHandoffHandler
+	DesktopAuth      *DesktopAuthHandler
 	BalanceWallet    *BalanceWalletHandler
 }
 

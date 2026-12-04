@@ -145,6 +145,7 @@ var ProviderSet = wire.NewSet(
 	NewBatchImageQueue,
 	NewImageTaskStore,
 	NewDesktopPaymentHandoffStore,
+	NewDesktopAuthStore,
 	ProvideImageStorage,
 
 	NewBatchImageDownloadLimiter,

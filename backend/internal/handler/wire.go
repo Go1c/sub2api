@@ -132,6 +132,14 @@ func ProvideDesktopPaymentHandoffHandler(
 	return NewDesktopPaymentHandoffHandler(svc)
 }
 
+func ProvideDesktopAuthHandler(
+	svc *service.DesktopAuthService,
+	authService *service.AuthService,
+	settingService *service.SettingService,
+) *DesktopAuthHandler {
+	return NewDesktopAuthHandler(svc, authService, settingService)
+}
+
 // ProvideAdminSettingHandler creates admin.SettingHandler with notification template APIs.
 func ProvideAdminSettingHandler(settingService *service.SettingService, emailService *service.EmailService, turnstileService *service.TurnstileService, aliyunCaptchaService *service.AliyunCaptchaService, opsService *service.OpsService, paymentConfigService *service.PaymentConfigService, paymentService *service.PaymentService, userAttributeService *service.UserAttributeService, notificationEmailService *service.NotificationEmailService, totpService *service.TotpService, userService *service.UserService) *admin.SettingHandler {
 	h := admin.NewSettingHandler(settingService, emailService, turnstileService, opsService, paymentConfigService, paymentService, userAttributeService)
@@ -171,6 +179,7 @@ func ProvideHandlers(
 	batchImageHandler *BatchImageHandler,
 	asyncImageHandler *AsyncImageHandler,
 	desktopPaymentHandoffHandler *DesktopPaymentHandoffHandler,
+	desktopAuthHandler *DesktopAuthHandler,
 	balanceWalletHandler *BalanceWalletHandler,
 	webhookBalanceNotifyService *service.WebhookBalanceNotifyService,
 	_ *service.WebhookBalanceNotifyWiring,
@@ -209,6 +218,7 @@ func ProvideHandlers(
 		BatchImage:       batchImageHandler,
 		AsyncImage:       asyncImageHandler,
 		DesktopHandoff:   desktopPaymentHandoffHandler,
+		DesktopAuth:      desktopAuthHandler,
 		BalanceWallet:    balanceWalletHandler,
 	}
 }
@@ -305,6 +315,7 @@ var ProviderSet = wire.NewSet(
 	ProvideBatchImageHandler,
 	NewAsyncImageHandler,
 	ProvideDesktopPaymentHandoffHandler,
+	ProvideDesktopAuthHandler,
 
 	// Admin handlers
 	admin.NewDashboardHandler,

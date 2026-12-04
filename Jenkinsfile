@@ -20,7 +20,7 @@ pipeline {
     string(name: 'COMMIT', defaultValue: 'publish',
            description: 'Go1c/sub2api 的分支名、tag 或完整 40 位 SHA；一键发布用默认 publish（最新已合并提交）')
     choice(name: 'STACK', choices: ['publish', 'main-kin'],
-           description: 'publish：154.37.154.36 上的 api.lumio.games；main-kin：kin sidecar，额外打 :kin tag')
+           description: 'publish：lumio-us (206.187.198.104) 上的 api.lumio.games；main-kin：kin sidecar，额外打 :kin tag')
     booleanParam(name: 'DEPLOY', defaultValue: true,
                  description: '构建投递后自动部署到对应 stack：预部署 dump → 切镜像 → 健康检查（失败自动回滚）→ 记账 + 飞书通知')
   }
@@ -30,8 +30,8 @@ pipeline {
     IMAGE_ROOT = 'ghcr.io/go1c/sub2api'
     KIN_HOST      = '156.238.225.247'
     KIN_PORT      = '11851'
-    PUBLISH_HOST  = '154.37.154.36'
-    PUBLISH_PORT  = '45546'
+    PUBLISH_HOST  = '127.0.0.1'
+    PUBLISH_PORT  = '22'
     KIN_KEY       = "${HOME}/.ssh/kin_image_load_ed25519"
     KIN_DEPLOY    = "${HOME}/.ssh/kin_deploy_ed25519"
   }
@@ -124,13 +124,13 @@ pipeline {
             --build-arg VERSION="${STACK}" \
             --build-arg COMMIT="${SHA}" \
             --build-arg DATE="${DATE}" \
-            --build-arg GOPROXY="${SUB2API_GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct}" \
-            --build-arg GOSUMDB="${SUB2API_GOSUMDB:-sum.golang.google.cn}" \
+            --build-arg GOPROXY="${SUB2API_GOPROXY:-https://proxy.golang.org,direct}" \
+            --build-arg GOSUMDB="${SUB2API_GOSUMDB:-sum.golang.org}" \
             --build-arg GOLANG_IMAGE=golang:1.27.4-alpine \
             --build-arg NODE_OPTIONS=--max-old-space-size=2048 \
             --build-arg CI_INLINE_TYPECHECK=0 \
-            --build-arg GOMEMLIMIT=2200MiB \
-            --build-arg GOFLAGS=-p=1 \
+            --build-arg GOMEMLIMIT=2800MiB \
+            --build-arg GOFLAGS=-p=2 \
             --output "type=docker,dest=${WORKSPACE}/sub2api-image.tar" \
             -f Dockerfile .
           test -s "${WORKSPACE}/sub2api-image.tar"

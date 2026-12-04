@@ -15,6 +15,9 @@ const (
 	desktopPaymentHandoffIssueLimit   = 10
 	desktopPaymentHandoffConsumeLimit = 30
 	desktopPaymentHandoffRateWindow   = time.Minute
+	desktopAuthApproveLimit           = 20
+	desktopAuthExchangeLimit          = 20
+	desktopAuthRateWindow             = time.Minute
 )
 
 func RegisterDesktopRoutes(
@@ -25,35 +28,64 @@ func RegisterDesktopRoutes(
 	settingService *service.SettingService,
 	redisClient *redis.Client,
 ) {
-	if h == nil || h.DesktopHandoff == nil {
+	if h == nil || (h.DesktopHandoff == nil && h.DesktopAuth == nil) {
 		return
 	}
 
 	rateLimiter := appmiddleware.NewRateLimiter(redisClient)
 	desktop := v1.Group("/desktop")
-	desktop.GET(
-		"/payment-handoff/consume",
-		rateLimiter.LimitWithOptions(
-			"desktop-payment-handoff-consume",
-			desktopPaymentHandoffConsumeLimit,
-			desktopPaymentHandoffRateWindow,
-			appmiddleware.RateLimitOptions{FailureMode: appmiddleware.RateLimitFailClose},
-		),
-		h.DesktopHandoff.Consume,
-	)
+	if h.DesktopHandoff != nil {
+		desktop.GET(
+			"/payment-handoff/consume",
+			rateLimiter.LimitWithOptions(
+				"desktop-payment-handoff-consume",
+				desktopPaymentHandoffConsumeLimit,
+				desktopPaymentHandoffRateWindow,
+				appmiddleware.RateLimitOptions{FailureMode: appmiddleware.RateLimitFailClose},
+			),
+			h.DesktopHandoff.Consume,
+		)
+	}
+	if h.DesktopAuth != nil {
+		desktop.POST(
+			"/auth/exchange",
+			gin.HandlerFunc(auditLog),
+			rateLimiter.LimitWithOptions(
+				"desktop-auth-exchange",
+				desktopAuthExchangeLimit,
+				desktopAuthRateWindow,
+				appmiddleware.RateLimitOptions{FailureMode: appmiddleware.RateLimitFailClose},
+			),
+			h.DesktopAuth.Exchange,
+		)
+	}
 
 	issue := desktop.Group("")
 	issue.Use(gin.HandlerFunc(jwtAuth))
 	issue.Use(servermiddleware.BackendModeUserGuard(settingService))
 	issue.Use(gin.HandlerFunc(auditLog))
-	issue.POST(
-		"/payment-handoff",
-		rateLimiter.LimitWithOptions(
-			"desktop-payment-handoff-issue",
-			desktopPaymentHandoffIssueLimit,
-			desktopPaymentHandoffRateWindow,
-			appmiddleware.RateLimitOptions{FailureMode: appmiddleware.RateLimitFailClose},
-		),
-		h.DesktopHandoff.Issue,
-	)
+	if h.DesktopHandoff != nil {
+		issue.POST(
+			"/payment-handoff",
+			rateLimiter.LimitWithOptions(
+				"desktop-payment-handoff-issue",
+				desktopPaymentHandoffIssueLimit,
+				desktopPaymentHandoffRateWindow,
+				appmiddleware.RateLimitOptions{FailureMode: appmiddleware.RateLimitFailClose},
+			),
+			h.DesktopHandoff.Issue,
+		)
+	}
+	if h.DesktopAuth != nil {
+		issue.POST(
+			"/auth/approve",
+			rateLimiter.LimitWithOptions(
+				"desktop-auth-approve",
+				desktopAuthApproveLimit,
+				desktopAuthRateWindow,
+				appmiddleware.RateLimitOptions{FailureMode: appmiddleware.RateLimitFailClose},
+			),
+			h.DesktopAuth.Approve,
+		)
+	}
 }
