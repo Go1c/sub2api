@@ -385,6 +385,7 @@ export default {
     oauthCallbackPageTitle: 'OAuth Callback',
     wechatProviderName: 'WeChat',
     wechatCallbackPageTitle: 'WeChat Sign-In Callback',
+    desktopAuthorizeTitle: 'Authorize Desktop Sign-In',
     wechatPaymentCallbackPageTitle: 'WeChat Payment Callback',
     wechatPayment: {
       callbackTitle: 'Resuming WeChat payment',

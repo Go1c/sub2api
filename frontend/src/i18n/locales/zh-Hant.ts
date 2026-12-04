@@ -539,6 +539,7 @@ export default {
     oauthCallbackPageTitle: 'OAuth 回調',
     wechatProviderName: '微信',
     wechatCallbackPageTitle: '微信登錄回調',
+    desktopAuthorizeTitle: '桌面端授權登錄',
     wechatPaymentCallbackPageTitle: '微信支付回調',
     wechatPayment: {
       callbackTitle: '正在恢復微信支付',

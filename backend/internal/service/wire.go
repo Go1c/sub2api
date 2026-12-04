@@ -947,6 +947,13 @@ func ProvideDesktopPaymentHandoffService(
 	return NewDesktopPaymentHandoffService(store, userRepo, authService, settingService)
 }
 
+func ProvideDesktopAuthService(
+	store DesktopAuthStore,
+	userRepo UserRepository,
+) *DesktopAuthService {
+	return NewDesktopAuthService(store, userRepo)
+}
+
 // ProvideBillingCacheService wires BillingCacheService with its RPM dependencies
 // and the balance usage gate settings. SettingService must be passed here:
 // checkBalanceEligibility skips the recharge gate when it is nil.
@@ -1064,6 +1071,7 @@ var ProviderSet = wire.NewSet(
 	ProvideUpstreamBillingProbeService,
 	ProvideSettingService,
 	ProvideDesktopPaymentHandoffService,
+	ProvideDesktopAuthService,
 	NewDataManagementService,
 	ProvideBackupService,
 	ProvideOpsSystemLogSink,

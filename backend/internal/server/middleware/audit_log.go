@@ -130,6 +130,8 @@ var auditActionOverrides = map[string]string{
 	"POST /api/v1/auth/login/2fa":                             service.AuditActionLogin2FA,
 	"POST /api/v1/auth/register":                              service.AuditActionRegister,
 	"POST /api/v1/auth/refresh":                               service.AuditActionTokenRefresh,
+	"POST /api/v1/desktop/auth/approve":                       "desktop.auth.approve",
+	"POST /api/v1/desktop/auth/exchange":                      "desktop.auth.exchange",
 	"POST /api/v1/user/totp/step-up":                          service.AuditActionStepUpVerify,
 	"POST /api/v1/admin/audit-logs/clear":                     service.AuditActionAuditLogClear,
 	"POST /api/v1/admin/accounts/data":                        "admin.accounts.import",
@@ -151,6 +153,7 @@ var auditActionOverrides = map[string]string{
 // 这类 body 的凭证内嵌在普通字符串值里，键级脱敏无法覆盖，整体不入库。
 var auditBodyOmittedRoutes = map[string]struct{}{
 	"POST /api/v1/user/balance/debit":                         {},
+	"POST /api/v1/desktop/auth/exchange":                      {},
 	"POST /api/v1/admin/accounts/import/codex-session":        {},
 	"PUT /api/v1/admin/prompt-audit/config":                   {},
 	"POST /api/v1/admin/prompt-audit/endpoints/probe":         {},

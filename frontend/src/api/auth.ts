@@ -711,9 +711,34 @@ export async function exchangePendingOAuthCompletion(
   return completePendingOAuthBindLogin(decision)
 }
 
+export interface DesktopAuthApproveRequest {
+  client: string
+  redirect_uri: string
+  state: string
+  code_challenge: string
+  code_challenge_method: 'S256'
+}
+
+export interface DesktopAuthApproveResponse {
+  code: string
+  redirect_url: string
+  expires_in: number
+}
+
+export async function approveDesktopAuth(
+  payload: DesktopAuthApproveRequest,
+): Promise<DesktopAuthApproveResponse> {
+  const { data } = await apiClient.post<DesktopAuthApproveResponse>(
+    '/desktop/auth/approve',
+    payload,
+  )
+  return data
+}
+
 export const authAPI = {
   login,
   login2FA,
+  approveDesktopAuth,
   isTotp2FARequired,
   register,
   getCurrentUser,
