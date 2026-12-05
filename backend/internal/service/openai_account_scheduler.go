@@ -1821,6 +1821,9 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx con
 	if !accountSupportsOpenAICapabilities(account, req.RequiredCapability, req.RequiredImageCapability) {
 		return false, "capability_mismatch"
 	}
+	if !account.SupportsOpenAIImageGenerationRouting(OpenAIImageGenerationIntentFromContext(ctx) || isOpenAIImageGenerationModel(req.RequestedModel)) {
+		return false, "image_generation_routing_mismatch"
+	}
 	if vetoed, reason := openAIImageSizeVetoReason(ctx, account); vetoed {
 		return false, reason
 	}
