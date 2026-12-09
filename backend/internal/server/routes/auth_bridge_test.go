@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -79,6 +80,7 @@ func (s *authBridgeRefreshTokenCacheStub) IsTokenInFamily(context.Context, strin
 }
 
 type authBridgeUATRepoStub struct {
+	mu     sync.Mutex
 	byHash map[string]*service.UserAccessToken
 	byID   map[int64]*service.UserAccessToken
 	nextID int64
@@ -93,6 +95,8 @@ func newAuthBridgeUATRepoStub() *authBridgeUATRepoStub {
 }
 
 func (r *authBridgeUATRepoStub) Create(_ context.Context, token *service.UserAccessToken) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	id := r.nextID
 	r.nextID++
 	now := time.Now().UTC()
@@ -109,6 +113,8 @@ func (r *authBridgeUATRepoStub) Create(_ context.Context, token *service.UserAcc
 }
 
 func (r *authBridgeUATRepoStub) GetByID(_ context.Context, id int64) (*service.UserAccessToken, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	t, ok := r.byID[id]
 	if !ok {
 		return nil, service.ErrUserAccessTokenNotFound
@@ -118,6 +124,8 @@ func (r *authBridgeUATRepoStub) GetByID(_ context.Context, id int64) (*service.U
 }
 
 func (r *authBridgeUATRepoStub) GetByTokenHash(_ context.Context, hash string) (*service.UserAccessToken, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	t, ok := r.byHash[hash]
 	if !ok {
 		return nil, service.ErrUserAccessTokenNotFound
@@ -127,6 +135,8 @@ func (r *authBridgeUATRepoStub) GetByTokenHash(_ context.Context, hash string) (
 }
 
 func (r *authBridgeUATRepoStub) ListByUserID(_ context.Context, userID int64) ([]service.UserAccessToken, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	out := make([]service.UserAccessToken, 0)
 	for _, t := range r.byID {
 		if t.UserID == userID {
@@ -137,6 +147,8 @@ func (r *authBridgeUATRepoStub) ListByUserID(_ context.Context, userID int64) ([
 }
 
 func (r *authBridgeUATRepoStub) CountActiveByUserID(_ context.Context, userID int64, now time.Time) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	n := 0
 	for _, t := range r.byID {
 		if t.UserID == userID && t.RevokedAt == nil && t.ExpiresAt.After(now) {
@@ -147,6 +159,8 @@ func (r *authBridgeUATRepoStub) CountActiveByUserID(_ context.Context, userID in
 }
 
 func (r *authBridgeUATRepoStub) RevokeByIDForUser(_ context.Context, userID, id int64, revokedAt time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	t, ok := r.byID[id]
 	if !ok || t.UserID != userID {
 		return service.ErrUserAccessTokenNotFound
@@ -155,10 +169,16 @@ func (r *authBridgeUATRepoStub) RevokeByIDForUser(_ context.Context, userID, id 
 	return nil
 }
 
-func (r *authBridgeUATRepoStub) TouchLastUsedAt(_ context.Context, id int64, usedAt time.Time) error {
-	if t, ok := r.byID[id]; ok {
-		t.LastUsedAt = &usedAt
+func (r *authBridgeUATRepoStub) TouchLastUsedAt(_ context.Context, id int64, usedAt, expiresAt time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t, ok := r.byID[id]
+	if !ok || t.RevokedAt != nil || !t.ExpiresAt.After(usedAt) {
+		return nil
 	}
+	t.LastUsedAt = &usedAt
+	t.ExpiresAt = expiresAt
+	t.UpdatedAt = usedAt
 	return nil
 }
 

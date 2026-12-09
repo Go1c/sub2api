@@ -83,12 +83,15 @@ func jwtAuth(
 
 		// Opaque user access token path (not a JWT: no two '.' segments).
 		if !tokenFromCookie && looksLikeUserAccessToken(tokenString) {
-			if !authenticateUserAccessToken(c, accessTokenService, userService, activityToucher, tokenString) {
+			tokenID, ok := authenticateUserAccessToken(c, accessTokenService, userService, activityToucher, tokenString)
+			if !ok {
 				return
 			}
 			if !enforceUserAccessTokenPathScope(c) {
 				return
 			}
+			// best-effort last_used_at + sliding expires_at (only for allowed whitelist paths)
+			go accessTokenService.TouchLastUsed(context.Background(), tokenID)
 			c.Next()
 			return
 		}
@@ -161,10 +164,10 @@ func authenticateUserAccessToken(
 	userService jwtUserReader,
 	activityToucher userActivityToucher,
 	tokenString string,
-) bool {
+) (int64, bool) {
 	if accessTokenService == nil {
 		AbortWithError(c, 401, "INVALID_TOKEN", "Invalid token")
-		return false
+		return 0, false
 	}
 
 	rec, err := accessTokenService.ValidateToken(c.Request.Context(), tokenString)
@@ -177,17 +180,17 @@ func authenticateUserAccessToken(
 		default:
 			AbortWithError(c, 401, "INVALID_TOKEN", "Invalid token")
 		}
-		return false
+		return 0, false
 	}
 
 	user, err := userService.GetByID(c.Request.Context(), rec.UserID)
 	if err != nil {
 		AbortWithError(c, 401, "USER_NOT_FOUND", "User not found")
-		return false
+		return 0, false
 	}
 	if !user.IsActive() {
 		AbortWithError(c, 401, "USER_INACTIVE", "User account is not active")
-		return false
+		return 0, false
 	}
 
 	c.Set(string(ContextKeyUser), AuthSubject{
@@ -202,10 +205,8 @@ func authenticateUserAccessToken(
 	if activityToucher != nil {
 		activityToucher.TouchLastActiveForUser(c.Request.Context(), user)
 	}
-	// best-effort last_used_at
-	go accessTokenService.TouchLastUsed(context.Background(), rec.ID)
 
-	return true
+	return rec.ID, true
 }
 
 // enforceUserAccessTokenPathScope restricts opaque-token auth to the API whitelist

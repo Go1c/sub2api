@@ -1,6 +1,6 @@
 ---
 name: user-access-token
-description: 用户长效 opaque Access Token——个人资料创建/撤销、密钥管理 + 只读用量/余额/订阅；含活跃数量上限、用户侧 RPM、usage 查询护栏
+description: 用户长效 opaque Access Token——个人资料创建/撤销、密钥管理 + 只读用量/余额/订阅；含活跃自动顺延 30 天、活跃数量上限、用户侧 RPM、usage 查询护栏
 metadata:
   type: doc
   level: L2
@@ -22,14 +22,14 @@ metadata:
 | 项 | 决策 |
 |----|------|
 | 形态 | opaque（`uat_` + 高熵 hex），非 JWT-only |
-| 默认有效期 | 7 天 |
-| 最长 | 30 天（`expires_in_days` 1–30） |
+| 默认有效期 | 7 天（初始 `expires_in_days`） |
+| 最长 / 活跃顺延 | 创建范围 1–30 天；命中白名单路径的有效调用自动将 `expires_at` 顺延至 `now + 30 天`（闲置超期才失效） |
 | 存储 | 仅 SHA-256 hex（`token_hash`）+ 展示前缀 `token_prefix`；无明文列 |
 | 撤销 | `revoked_at` 非空即失效 |
 | 分组 | 只能选 available groups；不能自建 group |
 | 扩展只读 | 用量 `/usage*`、余额 `GET /user/profile` + `GET /auth/me`、订阅 `GET /subscriptions*`（不含 reset） |
 | 活跃数量上限 | 每用户最多 **10** 个未撤销且未过期 token（`USER_ACCESS_TOKEN_LIMIT`） |
-| 校验缓存 | 进程内正向缓存约 **30s**；`last_used_at` 写节流 **≥60s** |
+| 校验缓存与顺延节流 | 进程内正向缓存约 **30s**；`last_used_at` + `expires_at` 写节流 **≥60s**，顺延成功后淘汰对应 `validateCache` 条目防临期误判 `TOKEN_EXPIRED` |
 
 ## 管理 API（仅 JWT 会话）
 
@@ -66,7 +66,7 @@ metadata:
 
 **失效：** 过期 → 401 `TOKEN_EXPIRED`；撤销 → 401 `TOKEN_REVOKED`；无效 → 401 `INVALID_TOKEN`；用户 inactive → 401 `USER_INACTIVE`。
 
-可选 best-effort 更新 `last_used_at`（异步，不阻塞请求）。
+仅当鉴权与白名单路径校验均通过后，异步 best-effort 更新 `last_used_at` 并将 `expires_at` 顺延至 `usedAt + 30 天`（越权 403/401 请求不触发顺延；Repository 条件更新限定 `revoked_at IS NULL AND expires_at > used_at` 防止并发复活已撤销或已过期令牌）。
 
 ## 本人隔离
 
@@ -117,6 +117,7 @@ metadata:
 - 钱包流水：允许两个 `GET /user/balance/transactions*` 路径；`POST /user/balance/debit` 仍只接受 Header JWT。
 - 订阅只读；周限重置仍需 JWT 会话。
 - 活跃 token 上限 10；创建与只读扩展面带 RPM；usage 查询有 page/range 护栏。
+- 活跃自动顺延（Sliding Expiration）：零数据库迁移，复用 `expires_at` 列；白名单有效请求在 60s 节流下把 `expires_at` 顺延至 `now + 30d`，并用 `Delete` 淘汰正向缓存避免旧临期时间误报过期且不与 `Revoke` 竞态。
 
 ## 待解决
 
