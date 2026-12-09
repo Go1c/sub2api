@@ -118,9 +118,15 @@ func (r *userAccessTokenRepository) RevokeByIDForUser(ctx context.Context, userI
 	return nil
 }
 
-func (r *userAccessTokenRepository) TouchLastUsedAt(ctx context.Context, id int64, usedAt time.Time) error {
-	return r.client.UserAccessToken.UpdateOneID(id).
+func (r *userAccessTokenRepository) TouchLastUsedAt(ctx context.Context, id int64, usedAt, expiresAt time.Time) error {
+	return r.client.UserAccessToken.Update().
+		Where(
+			useraccesstoken.IDEQ(id),
+			useraccesstoken.RevokedAtIsNil(),
+			useraccesstoken.ExpiresAtGT(usedAt),
+		).
 		SetLastUsedAt(usedAt).
+		SetExpiresAt(expiresAt).
 		Exec(ctx)
 }
 

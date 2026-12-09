@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,9 +18,11 @@ import (
 )
 
 type uatRepoStub struct {
-	byHash map[string]*service.UserAccessToken
-	byID   map[int64]*service.UserAccessToken
-	nextID int64
+	mu         sync.Mutex
+	byHash     map[string]*service.UserAccessToken
+	byID       map[int64]*service.UserAccessToken
+	nextID     int64
+	touchCalls int
 }
 
 func newUATRepoStub() *uatRepoStub {
@@ -31,6 +34,8 @@ func newUATRepoStub() *uatRepoStub {
 }
 
 func (r *uatRepoStub) Create(_ context.Context, token *service.UserAccessToken) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	id := r.nextID
 	r.nextID++
 	now := time.Now().UTC()
@@ -47,6 +52,8 @@ func (r *uatRepoStub) Create(_ context.Context, token *service.UserAccessToken) 
 }
 
 func (r *uatRepoStub) GetByID(_ context.Context, id int64) (*service.UserAccessToken, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	t, ok := r.byID[id]
 	if !ok {
 		return nil, service.ErrUserAccessTokenNotFound
@@ -56,6 +63,8 @@ func (r *uatRepoStub) GetByID(_ context.Context, id int64) (*service.UserAccessT
 }
 
 func (r *uatRepoStub) GetByTokenHash(_ context.Context, hash string) (*service.UserAccessToken, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	t, ok := r.byHash[hash]
 	if !ok {
 		return nil, service.ErrUserAccessTokenNotFound
@@ -65,6 +74,8 @@ func (r *uatRepoStub) GetByTokenHash(_ context.Context, hash string) (*service.U
 }
 
 func (r *uatRepoStub) ListByUserID(_ context.Context, userID int64) ([]service.UserAccessToken, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	out := make([]service.UserAccessToken, 0)
 	for _, t := range r.byID {
 		if t.UserID == userID {
@@ -75,6 +86,8 @@ func (r *uatRepoStub) ListByUserID(_ context.Context, userID int64) ([]service.U
 }
 
 func (r *uatRepoStub) CountActiveByUserID(_ context.Context, userID int64, now time.Time) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	n := 0
 	for _, t := range r.byID {
 		if t.UserID == userID && t.RevokedAt == nil && t.ExpiresAt.After(now) {
@@ -85,6 +98,8 @@ func (r *uatRepoStub) CountActiveByUserID(_ context.Context, userID int64, now t
 }
 
 func (r *uatRepoStub) RevokeByIDForUser(_ context.Context, userID, id int64, revokedAt time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	t, ok := r.byID[id]
 	if !ok || t.UserID != userID {
 		return service.ErrUserAccessTokenNotFound
@@ -93,14 +108,27 @@ func (r *uatRepoStub) RevokeByIDForUser(_ context.Context, userID, id int64, rev
 	return nil
 }
 
-func (r *uatRepoStub) TouchLastUsedAt(_ context.Context, id int64, usedAt time.Time) error {
-	if t, ok := r.byID[id]; ok {
-		t.LastUsedAt = &usedAt
+func (r *uatRepoStub) TouchLastUsedAt(_ context.Context, id int64, usedAt, expiresAt time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.touchCalls++
+	t, ok := r.byID[id]
+	if !ok || t.RevokedAt != nil || !t.ExpiresAt.After(usedAt) {
+		return nil
 	}
+	t.LastUsedAt = &usedAt
+	t.ExpiresAt = expiresAt
+	t.UpdatedAt = usedAt
 	return nil
 }
 
-func newUATAuthEnv(t *testing.T, user *service.User) (*gin.Engine, *service.UserAccessTokenService, string) {
+func (r *uatRepoStub) TouchCalls() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.touchCalls
+}
+
+func newUATAuthEnvWithRepo(t *testing.T, user *service.User, days *int) (*gin.Engine, *service.UserAccessTokenService, *uatRepoStub, *service.UserAccessToken) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
@@ -119,7 +147,10 @@ func newUATAuthEnv(t *testing.T, user *service.User) (*gin.Engine, *service.User
 	repo := newUATRepoStub()
 	uatSvc := service.NewUserAccessTokenService(repo)
 
-	created, err := uatSvc.Create(context.Background(), user.ID, service.CreateUserAccessTokenInput{Name: "test"})
+	created, err := uatSvc.Create(context.Background(), user.ID, service.CreateUserAccessTokenInput{
+		Name:          "test",
+		ExpiresInDays: days,
+	})
 	require.NoError(t, err)
 
 	mw := NewJWTAuthMiddleware(authSvc, userSvc, nil, nil, uatSvc)
@@ -133,6 +164,12 @@ func newUATAuthEnv(t *testing.T, user *service.User) (*gin.Engine, *service.User
 			"path":        c.Request.URL.Path,
 		})
 	})
+	return r, uatSvc, repo, created
+}
+
+func newUATAuthEnv(t *testing.T, user *service.User) (*gin.Engine, *service.UserAccessTokenService, string) {
+	t.Helper()
+	r, uatSvc, _, created := newUATAuthEnvWithRepo(t, user, nil)
 	return r, uatSvc, created.Token
 }
 
@@ -290,4 +327,57 @@ func TestIsUserAccessTokenAllowedPath(t *testing.T) {
 	require.False(t, isUserAccessTokenAllowedPath("POST", "/api/v1/desktop/auth/approve"))
 	require.False(t, isUserAccessTokenAllowedPath("POST", "/api/v1/subscriptions/1/reset-weekly-limit"))
 	require.False(t, isUserAccessTokenAllowedPath("GET", "/api/v1/keys/1/extra"))
+}
+
+func TestUserAccessTokenAuth_TouchLastUsed_OnlyOnAllowedPaths(t *testing.T) {
+	user := &service.User{
+		ID: 10, Email: "a@example.com", Role: "user",
+		Status: service.StatusActive, Concurrency: 3, TokenVersion: 1,
+	}
+	days := 1
+	router, _, repo, created := newUATAuthEnvWithRepo(t, user, &days)
+	initialExpiresAt := created.ExpiresAt
+
+	// Out-of-scope 403 and 401 requests must NOT touch last_used_at or extend expires_at
+	for _, tc := range []struct {
+		method string
+		path   string
+		status int
+	}{
+		{http.MethodPut, "/api/v1/user/profile", http.StatusForbidden},
+		{http.MethodGet, "/api/v1/user/access-tokens", http.StatusForbidden},
+		{http.MethodPost, "/api/v1/user/balance/debit", http.StatusUnauthorized},
+	} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("Authorization", "Bearer "+created.Token)
+		router.ServeHTTP(w, req)
+		require.Equal(t, tc.status, w.Code, tc.method+" "+tc.path)
+	}
+
+	// Give any stray goroutine a chance to run, then verify untouched
+	time.Sleep(30 * time.Millisecond)
+	require.Equal(t, 0, repo.TouchCalls(), "denied out-of-scope requests must not trigger TouchLastUsed")
+	storedBefore, err := repo.GetByID(context.Background(), created.ID)
+	require.NoError(t, err)
+	require.Nil(t, storedBefore.LastUsedAt)
+	require.True(t, storedBefore.ExpiresAt.Equal(initialExpiresAt))
+
+	// Allowed request MUST trigger TouchLastUsed and extend expires_at to ~30 days
+	beforeAllowed := time.Now().UTC()
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/keys", nil)
+	req.Header.Set("Authorization", "Bearer "+created.Token)
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	require.Eventually(t, func() bool {
+		return repo.TouchCalls() == 1
+	}, time.Second, 5*time.Millisecond)
+
+	storedAfter, err := repo.GetByID(context.Background(), created.ID)
+	require.NoError(t, err)
+	require.NotNil(t, storedAfter.LastUsedAt)
+	require.True(t, storedAfter.ExpiresAt.After(beforeAllowed.Add(30*24*time.Hour-5*time.Second)),
+		"expires_at=%v should slide to ~now+30d", storedAfter.ExpiresAt)
 }

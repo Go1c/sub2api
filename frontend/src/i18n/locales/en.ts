@@ -1529,12 +1529,12 @@ export default {
     accessTokens: {
       title: 'API Access Tokens',
       description:
-        'Create revocable long-lived tokens for programs to manage your own API keys (create/update/delete keys, list available groups) and to read usage logs, wallet balance, and subscription credit. Default 7 days, max 30 days. Keep them secret; they cannot access other users’ resources.',
+        'Create revocable long-lived tokens for programs to manage your own API keys (create/update/delete keys, list available groups) and to read usage logs, wallet balance, and subscription credit. Default 7 days (max 30 days), automatically extended to 30 days on each valid call and expiring only after idle timeout. Keep them secret; they cannot access other users’ resources.',
       name: 'Name',
       namePlaceholder: 'e.g. CI key manager',
       nameRequired: 'Name is required',
       expiresInDays: 'Expires in (days)',
-      expiresHint: 'Default 7 days; range 1–30',
+      expiresHint: 'Default 7 days; range 1–30 (auto-extends to 30 days on valid use)',
       invalidDays: 'Expires in days must be an integer from 1 to 30',
       create: 'Create token',
       createSuccess: 'Token created',
