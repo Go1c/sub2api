@@ -49,7 +49,7 @@ type UserAccessTokenRepository interface {
 	ListByUserID(ctx context.Context, userID int64) ([]UserAccessToken, error)
 	CountActiveByUserID(ctx context.Context, userID int64, now time.Time) (int, error)
 	RevokeByIDForUser(ctx context.Context, userID, id int64, revokedAt time.Time) error
-	TouchLastUsedAt(ctx context.Context, id int64, usedAt time.Time) error
+	TouchLastUsedAt(ctx context.Context, id int64, usedAt, expiresAt time.Time) error
 }
 
 // UserAccessTokenService manages creation, listing, revoke and validation of user access tokens.
@@ -138,13 +138,7 @@ func (s *UserAccessTokenService) List(ctx context.Context, userID int64) ([]User
 func (s *UserAccessTokenService) Revoke(ctx context.Context, userID, id int64) error {
 	// Drop any positive cache entries for this user on revoke (best-effort scan).
 	// Keys are token hashes; we only know id, so clear all entries matching id.
-	s.validateCache.Range(func(key, value any) bool {
-		entry, ok := value.(userAccessTokenCacheEntry)
-		if ok && entry.token.ID == id {
-			s.validateCache.Delete(key)
-		}
-		return true
-	})
+	s.deleteValidateCacheByID(id)
 	return s.repo.RevokeByIDForUser(ctx, userID, id, s.now())
 }
 
@@ -202,7 +196,7 @@ func (s *UserAccessTokenService) ValidateToken(ctx context.Context, raw string) 
 	return rec, nil
 }
 
-// TouchLastUsed updates last_used_at best-effort (caller may ignore errors).
+// TouchLastUsed updates last_used_at and slides expires_at to now + 30d best-effort (caller may ignore errors).
 // Writes are throttled to at most once per minute per token to avoid write amplification.
 func (s *UserAccessTokenService) TouchLastUsed(ctx context.Context, id int64) {
 	if s == nil || s.repo == nil || id <= 0 {
@@ -217,7 +211,20 @@ func (s *UserAccessTokenService) TouchLastUsed(ctx context.Context, id int64) {
 		}
 	}
 	s.touchThrottle.Store(id, now.UnixNano())
-	_ = s.repo.TouchLastUsedAt(ctx, id, now)
+	expiresAt := now.Add(userAccessTokenMaxDays * 24 * time.Hour)
+	if err := s.repo.TouchLastUsedAt(ctx, id, now, expiresAt); err == nil {
+		s.deleteValidateCacheByID(id)
+	}
+}
+
+func (s *UserAccessTokenService) deleteValidateCacheByID(id int64) {
+	s.validateCache.Range(func(key, value any) bool {
+		entry, ok := value.(userAccessTokenCacheEntry)
+		if ok && entry.token.ID == id {
+			s.validateCache.Delete(key)
+		}
+		return true
+	})
 }
 
 // InvalidateValidateCache clears cached validation for a token hash (tests / revoke helpers).

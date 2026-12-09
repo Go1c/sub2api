@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,9 +15,11 @@ import (
 )
 
 type userAccessTokenRepoStub struct {
-	byHash map[string]*UserAccessToken
-	byID   map[int64]*UserAccessToken
-	nextID int64
+	mu         sync.Mutex
+	byHash     map[string]*UserAccessToken
+	byID       map[int64]*UserAccessToken
+	nextID     int64
+	touchCalls int
 }
 
 func newUserAccessTokenRepoStub() *userAccessTokenRepoStub {
@@ -28,6 +31,8 @@ func newUserAccessTokenRepoStub() *userAccessTokenRepoStub {
 }
 
 func (r *userAccessTokenRepoStub) Create(_ context.Context, token *UserAccessToken) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if token == nil {
 		return ErrUserAccessTokenNotFound
 	}
@@ -47,6 +52,8 @@ func (r *userAccessTokenRepoStub) Create(_ context.Context, token *UserAccessTok
 }
 
 func (r *userAccessTokenRepoStub) GetByID(_ context.Context, id int64) (*UserAccessToken, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	t, ok := r.byID[id]
 	if !ok {
 		return nil, ErrUserAccessTokenNotFound
@@ -56,6 +63,8 @@ func (r *userAccessTokenRepoStub) GetByID(_ context.Context, id int64) (*UserAcc
 }
 
 func (r *userAccessTokenRepoStub) GetByTokenHash(_ context.Context, hash string) (*UserAccessToken, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	t, ok := r.byHash[hash]
 	if !ok {
 		return nil, ErrUserAccessTokenNotFound
@@ -65,6 +74,8 @@ func (r *userAccessTokenRepoStub) GetByTokenHash(_ context.Context, hash string)
 }
 
 func (r *userAccessTokenRepoStub) ListByUserID(_ context.Context, userID int64) ([]UserAccessToken, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	out := make([]UserAccessToken, 0)
 	for _, t := range r.byID {
 		if t.UserID == userID {
@@ -75,6 +86,8 @@ func (r *userAccessTokenRepoStub) ListByUserID(_ context.Context, userID int64) 
 }
 
 func (r *userAccessTokenRepoStub) RevokeByIDForUser(_ context.Context, userID, id int64, revokedAt time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	t, ok := r.byID[id]
 	if !ok || t.UserID != userID {
 		return ErrUserAccessTokenNotFound
@@ -84,12 +97,16 @@ func (r *userAccessTokenRepoStub) RevokeByIDForUser(_ context.Context, userID, i
 	return nil
 }
 
-func (r *userAccessTokenRepoStub) TouchLastUsedAt(_ context.Context, id int64, usedAt time.Time) error {
+func (r *userAccessTokenRepoStub) TouchLastUsedAt(_ context.Context, id int64, usedAt, expiresAt time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.touchCalls++
 	t, ok := r.byID[id]
-	if !ok {
-		return ErrUserAccessTokenNotFound
+	if !ok || t.RevokedAt != nil || !t.ExpiresAt.After(usedAt) {
+		return nil
 	}
 	t.LastUsedAt = &usedAt
+	t.ExpiresAt = expiresAt
 	t.UpdatedAt = usedAt
 	return nil
 }
@@ -234,6 +251,8 @@ func TestUserAccessTokenService_Validate_ActiveRevokedExpired(t *testing.T) {
 }
 
 func (r *userAccessTokenRepoStub) CountActiveByUserID(_ context.Context, userID int64, now time.Time) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	n := 0
 	for _, t := range r.byID {
 		if t.UserID == userID && t.RevokedAt == nil && t.ExpiresAt.After(now) {
@@ -311,4 +330,155 @@ func TestUserAccessTokenService_TouchLastUsed_Throttled(t *testing.T) {
 	second := repo.byID[created.ID].LastUsedAt
 	require.NotNil(t, second)
 	require.True(t, first.Equal(*second), "expected touch throttle within 60s")
+}
+
+func TestUserAccessTokenService_TouchLastUsed_SlidesExpiresAtTo30Days(t *testing.T) {
+	repo := newUserAccessTokenRepoStub()
+	svc := NewUserAccessTokenService(repo)
+	curNow := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return curNow }
+
+	days := 1
+	created, err := svc.Create(context.Background(), 1, CreateUserAccessTokenInput{
+		Name:          "short-lived",
+		ExpiresInDays: &days,
+	})
+	require.NoError(t, err)
+	require.Equal(t, curNow.Add(24*time.Hour), created.ExpiresAt)
+
+	// Simulate near-expiry (only 10s left)
+	nearExpiryNow := curNow.Add(24*time.Hour - 10*time.Second)
+	curNow = nearExpiryNow
+
+	svc.TouchLastUsed(context.Background(), created.ID)
+
+	stored, err := repo.GetByID(context.Background(), created.ID)
+	require.NoError(t, err)
+	require.NotNil(t, stored.LastUsedAt)
+	require.Equal(t, nearExpiryNow, *stored.LastUsedAt)
+	require.Equal(t, nearExpiryNow.Add(30*24*time.Hour), stored.ExpiresAt)
+}
+
+func TestUserAccessTokenService_TouchLastUsed_EvictsValidateCacheForNearExpiryToken(t *testing.T) {
+	repo := newUserAccessTokenRepoStub()
+	svc := NewUserAccessTokenService(repo)
+	t0 := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	curNow := t0
+	svc.now = func() time.Time { return curNow }
+
+	days := 1
+	created, err := svc.Create(context.Background(), 5, CreateUserAccessTokenInput{
+		Name:          "near-expiry-cached",
+		ExpiresInDays: &days,
+	})
+	require.NoError(t, err)
+
+	// Force token to expire in 10s from t0
+	repo.byID[created.ID].ExpiresAt = t0.Add(10 * time.Second)
+
+	// First ValidateToken populates positive cache (30s TTL) with old ExpiresAt = t0 + 10s
+	got, err := svc.ValidateToken(context.Background(), created.Token)
+	require.NoError(t, err)
+	require.Equal(t, t0.Add(10*time.Second), got.ExpiresAt)
+
+	// TouchLastUsed slides ExpiresAt to t0 + 30d and must evict stale cache entry
+	svc.TouchLastUsed(context.Background(), created.ID)
+
+	// Advance +15s: past old ExpiresAt (+10s), still inside original 30s validateCache TTL
+	curNow = t0.Add(15 * time.Second)
+	gotAfter, err := svc.ValidateToken(context.Background(), created.Token)
+	require.NoError(t, err, "near-expiry token must not fail with TOKEN_EXPIRED from stale cache after TouchLastUsed")
+	require.Equal(t, t0.Add(30*24*time.Hour), gotAfter.ExpiresAt)
+}
+
+func TestUserAccessTokenService_TouchLastUsed_ThrottleWindowAndSubsequentSlide(t *testing.T) {
+	repo := newUserAccessTokenRepoStub()
+	svc := NewUserAccessTokenService(repo)
+	t0 := time.Date(2026, 12, 9, 14, 0, 0, 0, time.UTC)
+	curNow := t0
+	svc.now = func() time.Time { return curNow }
+
+	days := 1
+	created, err := svc.Create(context.Background(), 8, CreateUserAccessTokenInput{
+		Name:          "sliding-throttle",
+		ExpiresInDays: &days,
+	})
+	require.NoError(t, err)
+
+	// First touch at t0 + 10s
+	t1 := t0.Add(10 * time.Second)
+	curNow = t1
+	svc.TouchLastUsed(context.Background(), created.ID)
+	require.Equal(t, 1, repo.touchCalls)
+	stored1, err := repo.GetByID(context.Background(), created.ID)
+	require.NoError(t, err)
+	require.Equal(t, t1, *stored1.LastUsedAt)
+	require.Equal(t, t1.Add(30*24*time.Hour), stored1.ExpiresAt)
+
+	// Second touch within 60s window (t1 + 45s) -> throttled, no repo call
+	curNow = t1.Add(45 * time.Second)
+	svc.TouchLastUsed(context.Background(), created.ID)
+	require.Equal(t, 1, repo.touchCalls)
+	stored2, err := repo.GetByID(context.Background(), created.ID)
+	require.NoError(t, err)
+	require.Equal(t, t1, *stored2.LastUsedAt)
+	require.Equal(t, t1.Add(30*24*time.Hour), stored2.ExpiresAt)
+
+	// Third touch after 60s window (t1 + 61s) -> writes and slides again
+	t3 := t1.Add(61 * time.Second)
+	curNow = t3
+	svc.TouchLastUsed(context.Background(), created.ID)
+	require.Equal(t, 2, repo.touchCalls)
+	stored3, err := repo.GetByID(context.Background(), created.ID)
+	require.NoError(t, err)
+	require.Equal(t, t3, *stored3.LastUsedAt)
+	require.Equal(t, t3.Add(30*24*time.Hour), stored3.ExpiresAt)
+}
+
+func TestUserAccessTokenService_TouchLastUsed_DoesNotResurrectRevokedOrExpired(t *testing.T) {
+	repo := newUserAccessTokenRepoStub()
+	svc := NewUserAccessTokenService(repo)
+	t0 := time.Date(2026, 12, 9, 16, 0, 0, 0, time.UTC)
+	curNow := t0
+	svc.now = func() time.Time { return curNow }
+
+	days := 1
+	revokedTok, err := svc.Create(context.Background(), 9, CreateUserAccessTokenInput{
+		Name:          "revoked-tok",
+		ExpiresInDays: &days,
+	})
+	require.NoError(t, err)
+	origRevokedExp := revokedTok.ExpiresAt
+
+	expiredTok, err := svc.Create(context.Background(), 9, CreateUserAccessTokenInput{
+		Name:          "expired-tok",
+		ExpiresInDays: &days,
+	})
+	require.NoError(t, err)
+	origExpiredExp := expiredTok.ExpiresAt
+
+	// Revoke first token at t0 + 5s, then attempt TouchLastUsed
+	curNow = t0.Add(5 * time.Second)
+	require.NoError(t, svc.Revoke(context.Background(), 9, revokedTok.ID))
+	curNow = t0.Add(70 * time.Second)
+	svc.TouchLastUsed(context.Background(), revokedTok.ID)
+
+	storedRevoked, err := repo.GetByID(context.Background(), revokedTok.ID)
+	require.NoError(t, err)
+	require.NotNil(t, storedRevoked.RevokedAt)
+	require.Nil(t, storedRevoked.LastUsedAt)
+	require.Equal(t, origRevokedExp, storedRevoked.ExpiresAt)
+	_, err = svc.ValidateToken(context.Background(), revokedTok.Token)
+	require.ErrorIs(t, err, ErrUserAccessTokenRevoked)
+
+	// Advance past second token's expiry (t0 + 25h), then attempt TouchLastUsed
+	curNow = t0.Add(25 * time.Hour)
+	svc.TouchLastUsed(context.Background(), expiredTok.ID)
+
+	storedExpired, err := repo.GetByID(context.Background(), expiredTok.ID)
+	require.NoError(t, err)
+	require.Nil(t, storedExpired.LastUsedAt)
+	require.Equal(t, origExpiredExp, storedExpired.ExpiresAt)
+	_, err = svc.ValidateToken(context.Background(), expiredTok.Token)
+	require.ErrorIs(t, err, ErrUserAccessTokenExpired)
 }
