@@ -1,0 +1,18 @@
+# LumioAPI - https://api.lumio.games/
+# llms.txt: https://api.lumio.games/llms.txt
+# llms-full.txt: https://api.lumio.games/llms-full.txt
+
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /v1/
+Disallow: /v1beta/
+Disallow: /backend-api/
+Disallow: /antigravity/
+Disallow: /admin
+Disallow: /console
+Disallow: /dashboard
+Disallow: /setup
+Disallow: /health
+
+Sitemap: https://api.lumio.games/sitemap.xml
