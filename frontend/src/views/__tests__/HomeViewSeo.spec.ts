@@ -1,11 +1,12 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 const here = dirname(fileURLToPath(import.meta.url))
+const publicDir = resolve(here, '../../../public')
 const indexHtml = readFileSync(resolve(here, '../../../index.html'), 'utf8')
-const llmsFull = readFileSync(resolve(here, '../../../public/llms-full.txt'), 'utf8')
+const llmsFull = readFileSync(resolve(publicDir, 'llms-full.txt'), 'utf8')
 
 describe('public homepage SEO', () => {
   it('ships a Chinese title, crawler-readable Chinese H1, and search engine verification', () => {
@@ -53,7 +54,33 @@ describe('public homepage SEO', () => {
   })
 
   it('points llms.txt at the full-text file', () => {
-    const llms = readFileSync(resolve(here, '../../../public/llms.txt'), 'utf8')
+    const llms = readFileSync(resolve(publicDir, 'llms.txt'), 'utf8')
     expect(llms).toContain('https://api.lumio.games/llms-full.txt')
+  })
+
+  it('ships plain-text robots.txt with API disallows and canonical sitemap', () => {
+    const robots = readFileSync(resolve(publicDir, 'robots.txt'), 'utf8')
+    expect(robots).toContain('User-agent: *')
+    expect(robots).toContain('Allow: /')
+    expect(robots).toContain('Disallow: /api/')
+    expect(robots).toContain('Disallow: /v1/')
+    expect(robots).toContain('Disallow: /admin')
+    expect(robots).toContain('Sitemap: https://api.lumio.games/sitemap.xml')
+    expect(robots).not.toMatch(/<!doctype html>/i)
+  })
+
+  it('ships valid sitemap.xml containing only canonical indexable pages', () => {
+    const sitemap = readFileSync(resolve(publicDir, 'sitemap.xml'), 'utf8')
+    expect(sitemap.startsWith('<?xml version="1.0" encoding="UTF-8"?>')).toBe(true)
+    expect(sitemap).toContain('<loc>https://api.lumio.games/</loc>')
+    expect(sitemap).toContain('<loc>https://api.lumio.games/docs/</loc>')
+    expect(sitemap).not.toContain('/login')
+    expect(sitemap).not.toContain('/register')
+    expect(sitemap).not.toMatch(/<!doctype html>/i)
+  })
+
+  it('ships logo.png and favicon.ico referenced by OG/JSON-LD and docs', () => {
+    expect(existsSync(resolve(publicDir, 'logo.png'))).toBe(true)
+    expect(existsSync(resolve(publicDir, 'favicon.ico'))).toBe(true)
   })
 })
