@@ -114,9 +114,14 @@ pipeline {
           fi
           cd "${WORKSPACE}/src"
           # GOLANG_IMAGE 需 >= backend/go.mod 的 go 指令（当前 go 1.27.5，镜像内 GOTOOLCHAIN=local）。
-          # NODE_OPTIONS / CI_INLINE_TYPECHECK 把前端压进预算（见 vite.config.ts）；
-          # GOFLAGS=-p=1 串行编译 worker：GOMEMLIMIT 按进程生效，并行 worker 会让
-          # 峰值 = N x GOMEMLIMIT（ent 包单 worker ~2.2G），串行后峰值 = 单包 + 基础设施。
+          # NODE_OPTIONS / CI_INLINE_TYPECHECK 把前端压进 lumio-us linux-sub2api 节点预算
+          # （user-1004.slice: 5G RAM + 2G swap，vm.swappiness=10；1250+ 文件规模下 vue-tsc -b
+          # 已超出旧香港 3G 节点的 2048M 堆上限）；允许通过节点环境变量覆盖。
+          NODE_OPTS="${SUB2API_NODE_OPTIONS:-}"
+          : "${NODE_OPTS:=--max-old-space-size=3584}"
+          GO_MEM_LIMIT="${SUB2API_GOMEMLIMIT:-2800MiB}"
+          GO_BUILD_FLAGS="${SUB2API_GOFLAGS:-}"
+          : "${GO_BUILD_FLAGS:=-p=2}"
           docker buildx build \
             --platform linux/amd64 \
             --provenance=false \
@@ -127,10 +132,10 @@ pipeline {
             --build-arg GOPROXY="${SUB2API_GOPROXY:-https://proxy.golang.org,direct}" \
             --build-arg GOSUMDB="${SUB2API_GOSUMDB:-sum.golang.org}" \
             --build-arg GOLANG_IMAGE=golang:1.27.5-alpine \
-            --build-arg NODE_OPTIONS=--max-old-space-size=2048 \
+            --build-arg NODE_OPTIONS="${NODE_OPTS}" \
             --build-arg CI_INLINE_TYPECHECK=0 \
-            --build-arg GOMEMLIMIT=2800MiB \
-            --build-arg GOFLAGS=-p=2 \
+            --build-arg GOMEMLIMIT="${GO_MEM_LIMIT}" \
+            --build-arg GOFLAGS="${GO_BUILD_FLAGS}" \
             --output "type=docker,dest=${WORKSPACE}/sub2api-image.tar" \
             -f Dockerfile .
           test -s "${WORKSPACE}/sub2api-image.tar"
