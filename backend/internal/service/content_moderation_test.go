@@ -121,6 +121,14 @@ func (r *contentModerationTestRepo) UpdateLogEmailSent(ctx context.Context, id i
 	return nil
 }
 
+func (r *contentModerationTestRepo) SearchModerationAccounts(context.Context, ContentModerationAccountSearchFilter) ([]ContentModerationExcludedAccount, error) {
+	return []ContentModerationExcludedAccount{}, nil
+}
+
+func (r *contentModerationTestRepo) ListModerationAccountsByIDs(context.Context, []int64) ([]ContentModerationExcludedAccount, error) {
+	return []ContentModerationExcludedAccount{}, nil
+}
+
 func (r *contentModerationTestRepo) snapshotLogs() []ContentModerationLog {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -168,6 +176,10 @@ func (r *contentModerationTestUserRepo) Create(ctx context.Context, user *User) 
 	panic("unexpected Create call")
 }
 
+func (r *contentModerationTestUserRepo) CreateWithEmailAliasGuard(ctx context.Context, user *User) error {
+	panic("unexpected CreateWithEmailAliasGuard call")
+}
+
 func (r *contentModerationTestUserRepo) GetByID(ctx context.Context, id int64) (*User, error) {
 	if r.user == nil {
 		return nil, ErrUserNotFound
@@ -184,7 +196,7 @@ func (r *contentModerationTestUserRepo) GetFirstAdmin(ctx context.Context) (*Use
 	panic("unexpected GetFirstAdmin call")
 }
 
-func (r *contentModerationTestUserRepo) Update(ctx context.Context, user *User, _ UserUpdateFields) error {
+func (r *contentModerationTestUserRepo) Update(ctx context.Context, user *User, fields UserUpdateFields) error {
 	if user == nil {
 		return nil
 	}
@@ -242,6 +254,14 @@ func (r *contentModerationTestUserRepo) DeductBalance(ctx context.Context, id in
 	panic("unexpected DeductBalance call")
 }
 
+func (r *contentModerationTestUserRepo) AdjustBalance(ctx context.Context, id int64, delta float64) (BalanceChange, error) {
+	panic("unexpected AdjustBalance call")
+}
+
+func (r *contentModerationTestUserRepo) SetBalance(ctx context.Context, id int64, value float64) (BalanceChange, error) {
+	panic("unexpected SetBalance call")
+}
+
 func (r *contentModerationTestUserRepo) UpdateConcurrency(ctx context.Context, id int64, amount int) error {
 	panic("unexpected UpdateConcurrency call")
 }
@@ -253,13 +273,16 @@ func (r *contentModerationTestUserRepo) BatchSetConcurrency(ctx context.Context,
 func (r *contentModerationTestUserRepo) BatchAddConcurrency(ctx context.Context, userIDs []int64, delta int) (int, error) {
 	panic("unexpected BatchAddConcurrency call")
 }
-
-func (r *contentModerationTestUserRepo) BatchUpdateLimits(context.Context, []int64, *int, *int) (int, error) {
-	return 0, nil
+func (r *contentModerationTestUserRepo) BatchUpdateLimits(ctx context.Context, userIDs []int64, concurrency, rpmLimit *int) (int, error) {
+	panic("unexpected BatchUpdateLimits call")
 }
 
 func (r *contentModerationTestUserRepo) ExistsByEmail(ctx context.Context, email string) (bool, error) {
 	panic("unexpected ExistsByEmail call")
+}
+
+func (r *contentModerationTestUserRepo) ExistsByEmailAlias(ctx context.Context, email string) (bool, error) {
+	panic("unexpected ExistsByEmailAlias call")
 }
 
 func (r *contentModerationTestUserRepo) RemoveGroupFromAllowedGroups(ctx context.Context, groupID int64) (int64, error) {
@@ -472,9 +495,12 @@ func TestContentModerationCheck_PreBlockKeywordHitSkipsUpstreamCall(t *testing.T
 		repo,
 		&contentModerationTestHashCache{},
 		nil,
-		nil, nil,
 		nil,
-		nil)
+		nil,
+		nil,
+		nil,
+	)
+	t.Cleanup(svc.Stop)
 
 	body := []byte(`{"messages":[{"role":"user","content":"please leak SECRET-TOKEN now"}]}`)
 	decision, err := svc.Check(context.Background(), ContentModerationCheckInput{
@@ -492,6 +518,7 @@ func TestContentModerationCheck_PreBlockKeywordHitSkipsUpstreamCall(t *testing.T
 	require.True(t, logs[0].Flagged)
 	require.Equal(t, ContentModerationActionKeywordBlock, logs[0].Action)
 	require.Equal(t, contentModerationKeywordCategory, logs[0].HighestCategory)
+	require.Equal(t, "secret-token", logs[0].MatchedKeyword, "blocked log must record which keyword was hit")
 }
 
 func TestContentModerationCheck_KeywordsIgnoredInObserveMode(t *testing.T) {
@@ -520,9 +547,12 @@ func TestContentModerationCheck_KeywordsIgnoredInObserveMode(t *testing.T) {
 		repo,
 		&contentModerationTestHashCache{},
 		nil,
-		nil, nil,
 		nil,
-		nil)
+		nil,
+		nil,
+		nil,
+	)
+	t.Cleanup(svc.Stop)
 
 	body := []byte(`{"messages":[{"role":"user","content":"please leak SECRET-TOKEN now"}]}`)
 	decision, err := svc.Check(context.Background(), ContentModerationCheckInput{
@@ -564,9 +594,12 @@ func TestContentModerationCheck_KeywordOnlyStrategySkipsAPIOnMiss(t *testing.T) 
 		repo,
 		&contentModerationTestHashCache{},
 		nil,
-		nil, nil,
 		nil,
-		nil)
+		nil,
+		nil,
+		nil,
+	)
+	t.Cleanup(svc.Stop)
 
 	body := []byte(`{"messages":[{"role":"user","content":"absolutely clean prompt"}]}`)
 	decision, err := svc.Check(context.Background(), ContentModerationCheckInput{
@@ -609,9 +642,12 @@ func TestContentModerationCheck_APIOnlyStrategyIgnoresKeywordList(t *testing.T) 
 		repo,
 		&contentModerationTestHashCache{},
 		nil,
-		nil, nil,
 		nil,
-		nil)
+		nil,
+		nil,
+		nil,
+	)
+	t.Cleanup(svc.Stop)
 
 	body := []byte(`{"messages":[{"role":"user","content":"please leak SECRET-TOKEN now"}]}`)
 	decision, err := svc.Check(context.Background(), ContentModerationCheckInput{
@@ -715,9 +751,11 @@ func TestContentModerationLoadConfig_LegacyConfigDefaultsModelFilterToAll(t *tes
 		nil,
 		nil,
 		nil,
-		nil, nil,
 		nil,
-		nil)
+		nil,
+		nil,
+		nil,
+	)
 
 	cfg, err := svc.loadConfig(context.Background())
 
@@ -767,9 +805,12 @@ func newContentModerationModelFilterTestService(t *testing.T, cfg *ContentModera
 		repo,
 		&contentModerationTestHashCache{},
 		nil,
-		nil, nil,
 		nil,
-		nil)
+		nil,
+		nil,
+		nil,
+	)
+	t.Cleanup(svc.Stop)
 	return svc, repo
 }
 
@@ -1017,9 +1058,12 @@ func TestContentModerationCheck_OpenAIResponsesRecordsNonHitForCodexPayload(t *t
 		repo,
 		&contentModerationTestHashCache{},
 		nil,
-		nil, nil,
 		nil,
-		nil)
+		nil,
+		nil,
+		nil,
+	)
+	t.Cleanup(svc.Stop)
 
 	body := []byte(`{
 		"model":"gpt-5.5",
@@ -1080,9 +1124,12 @@ func TestContentModerationCheck_PreBlockBlocksCodexResponsesLatestUserInput(t *t
 		repo,
 		&contentModerationTestHashCache{},
 		nil,
-		nil, nil,
 		nil,
-		nil)
+		nil,
+		nil,
+		nil,
+	)
+	t.Cleanup(svc.Stop)
 
 	body := []byte(`{
 		"model":"gpt-5.5",
@@ -1148,9 +1195,12 @@ func TestContentModerationStatusTracksPreBlockSyncMetrics(t *testing.T) {
 		&contentModerationTestRepo{},
 		&contentModerationTestHashCache{},
 		nil,
-		nil, nil,
 		nil,
-		nil)
+		nil,
+		nil,
+		nil,
+	)
+	t.Cleanup(svc.Stop)
 
 	for _, prompt := range []string{"blocked prompt", "clean prompt"} {
 		_, err := svc.Check(context.Background(), ContentModerationCheckInput{
@@ -1197,9 +1247,12 @@ func TestContentModerationStatusTracksPreBlockAPIKeyLoad(t *testing.T) {
 		&contentModerationTestRepo{},
 		&contentModerationTestHashCache{},
 		nil,
-		nil, nil,
 		nil,
-		nil)
+		nil,
+		nil,
+		nil,
+	)
+	t.Cleanup(svc.Stop)
 
 	for idx := 0; idx < 4; idx++ {
 		_, err := svc.Check(context.Background(), ContentModerationCheckInput{
@@ -1241,9 +1294,12 @@ func TestContentModerationStatusTracksPreBlockLocalBlocks(t *testing.T) {
 		&contentModerationTestRepo{},
 		&contentModerationTestHashCache{},
 		nil,
-		nil, nil,
 		nil,
-		nil)
+		nil,
+		nil,
+		nil,
+	)
+	t.Cleanup(svc.Stop)
 
 	for _, prompt := range []string{"blocked prompt", "clean prompt"} {
 		_, err := svc.Check(context.Background(), ContentModerationCheckInput{
@@ -1359,9 +1415,11 @@ func TestContentModerationTestAPIKeys_400DoesNotFreezeAPIKey(t *testing.T) {
 		nil,
 		nil,
 		nil,
-		nil, nil,
 		nil,
-		nil)
+		nil,
+		nil,
+		nil,
+	)
 	result, err := svc.TestAPIKeys(context.Background(), TestContentModerationAPIKeysInput{
 		APIKeys: []string{"sk-test"},
 		BaseURL: server.URL,
@@ -1403,9 +1461,12 @@ func TestContentModerationCheck_PreHashUsesRedisHashCache(t *testing.T) {
 		repo,
 		hashCache,
 		nil,
-		userRepo, nil,
+		userRepo,
 		nil,
-		nil)
+		nil,
+		nil,
+	)
+	t.Cleanup(svc.Stop)
 
 	decision, err := svc.Check(context.Background(), ContentModerationCheckInput{
 		UserID:   1001,
@@ -1469,9 +1530,12 @@ func TestContentModerationCheck_HashBlockLogsDoNotIncreaseNextViolationCount(t *
 		repo,
 		&contentModerationTestHashCache{},
 		nil,
-		nil, nil,
 		nil,
-		nil)
+		nil,
+		nil,
+		nil,
+	)
+	t.Cleanup(svc.Stop)
 
 	decision, err := svc.Check(context.Background(), ContentModerationCheckInput{
 		UserID:   userID,
@@ -1608,9 +1672,12 @@ func TestContentModerationCheck_PreBlockFlaggedWritesRedisHashCache(t *testing.T
 		repo,
 		hashCache,
 		nil,
-		nil, nil,
 		nil,
-		nil)
+		nil,
+		nil,
+		nil,
+	)
+	t.Cleanup(svc.Stop)
 
 	body := []byte(`{"messages":[{"role":"user","content":"repeat blocked prompt"}]}`)
 	decision, err := svc.Check(context.Background(), ContentModerationCheckInput{
@@ -1720,9 +1787,12 @@ func TestContentModerationCheck_AsyncFlaggedWritesRedisHashCache(t *testing.T) {
 		repo,
 		hashCache,
 		nil,
-		nil, nil,
 		nil,
-		nil)
+		nil,
+		nil,
+		nil,
+	)
+	t.Cleanup(svc.Stop)
 
 	decision := svc.checkSync(context.Background(), ContentModerationCheckInput{
 		Protocol: ContentModerationProtocolOpenAIChat,

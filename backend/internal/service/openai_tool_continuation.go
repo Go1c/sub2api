@@ -50,6 +50,14 @@ func isCodexToolCallOutputItemType(typ string) bool {
 	}
 }
 
+// isStandaloneNamedFunctionCallOutput 判断是否为 Codex 注入的带名称、无 call_id 的独立输入（如任务派发 create_thread）。
+// 此类项属于客户端注入的独立上下文而非需要前置工具调用配对的工具结果。
+func isStandaloneNamedFunctionCallOutput(itemType, callID, name string) bool {
+	return strings.TrimSpace(callID) == "" &&
+		strings.TrimSpace(itemType) == "function_call_output" &&
+		strings.TrimSpace(name) != ""
+}
+
 // NeedsToolContinuation 判定请求是否需要工具调用续链处理。
 // 满足以下任一信号即视为续链：previous_response_id、input 内包含工具输出/item_reference、
 // 或显式声明 tools/tool_choice。
@@ -118,9 +126,13 @@ func AnalyzeToolContinuationSignals(reqBody map[string]any) ToolContinuationSign
 				signals.HasToolCallContext = true
 			}
 		case isCodexToolCallOutputItemType(itemType):
-			signals.HasFunctionCallOutput = true
 			callID, _ := itemMap["call_id"].(string)
 			callID = strings.TrimSpace(callID)
+			name, _ := itemMap["name"].(string)
+			if isStandaloneNamedFunctionCallOutput(itemType, callID, name) {
+				continue
+			}
+			signals.HasFunctionCallOutput = true
 			if callID == "" {
 				signals.HasFunctionCallOutputMissingCallID = true
 				continue
@@ -244,25 +256,28 @@ func AnalyzeToolCallOutputContextCoverageBytes(body []byte) ToolCallOutputContex
 		return coverage
 	}
 	input := parseRawJSONView(body).Get("input")
-	if !input.IsArray() {
+	if !input.IsArray() && !input.IsObject() {
 		return coverage
 	}
 
 	missingCallID := false
 	var outputCallIDs map[string]struct{}
 	var contextIDs map[string]struct{}
-	input.ForEach(func(_, item gjson.Result) bool {
+	analyzeItem := func(item gjson.Result) {
 		if !item.IsObject() || isCodexAgentContextOutput(item) {
-			return true
+			return
 		}
 		itemType := item.Get("type").String()
 		switch {
 		case isCodexToolCallOutputItemType(itemType):
-			coverage.HasFunctionCallOutput = true
 			callID := strings.TrimSpace(item.Get("call_id").String())
+			if isStandaloneNamedFunctionCallOutput(itemType, callID, item.Get("name").String()) {
+				return
+			}
+			coverage.HasFunctionCallOutput = true
 			if callID == "" {
 				missingCallID = true
-				return true
+				return
 			}
 			if outputCallIDs == nil {
 				outputCallIDs = make(map[string]struct{})
@@ -271,7 +286,7 @@ func AnalyzeToolCallOutputContextCoverageBytes(body []byte) ToolCallOutputContex
 		case isCodexToolCallContextItemType(itemType):
 			callID := strings.TrimSpace(item.Get("call_id").String())
 			if callID == "" {
-				return true
+				return
 			}
 			if contextIDs == nil {
 				contextIDs = make(map[string]struct{})
@@ -280,15 +295,22 @@ func AnalyzeToolCallOutputContextCoverageBytes(body []byte) ToolCallOutputContex
 		case itemType == "item_reference":
 			idValue := strings.TrimSpace(item.Get("id").String())
 			if idValue == "" {
-				return true
+				return
 			}
 			if contextIDs == nil {
 				contextIDs = make(map[string]struct{})
 			}
 			contextIDs[idValue] = struct{}{}
 		}
-		return true
-	})
+	}
+	if input.IsArray() {
+		input.ForEach(func(_, item gjson.Result) bool {
+			analyzeItem(item)
+			return true
+		})
+	} else {
+		analyzeItem(input)
+	}
 
 	if !coverage.HasFunctionCallOutput || missingCallID {
 		return coverage

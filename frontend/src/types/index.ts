@@ -571,62 +571,7 @@ export interface PaginationConfig {
 
 // ==================== API Key & Group Types ====================
 
-export type GroupPlatform = 'anthropic' | 'openai' | 'gemini' | 'antigravity' | 'grok' | 'kimi' | 'zhipu' | 'deepseek' | 'composite' | 'minimax' | 'opencode_go' | 'typesafe' | 'command_code' | 'cline'
-
-export type CompositeRouteMatchType = 'exact' | 'prefix'
-
-export type CompositeRouteEndpoint =
-  | 'any'
-  | 'messages'
-  | 'count_tokens'
-  | 'responses'
-  | 'chat_completions'
-  | 'embeddings'
-  | 'images'
-  | 'gemini'
-
-export type CompositeRouteSource = 'route' | 'detector' | string
-
-export interface CompositeModelRoute {
-  id: number
-  group_id: number
-  public_model: string
-  match_type: CompositeRouteMatchType
-  target_platform: Exclude<GroupPlatform, 'composite'>
-  upstream_model: string
-  endpoint: CompositeRouteEndpoint
-  priority: number
-  enabled: boolean
-  notes?: string
-}
-
-export interface CompositeModelRouteInput {
-  public_model: string
-  match_type: CompositeRouteMatchType
-  target_platform: Exclude<GroupPlatform, 'composite'>
-  upstream_model: string
-  endpoint: CompositeRouteEndpoint
-  priority: number
-  enabled: boolean
-  notes?: string
-}
-
-export interface CompositeRoutePreviewRequest {
-  model: string
-  endpoint: CompositeRouteEndpoint
-}
-
-export interface CompositeRouteDecision {
-  matched: boolean
-  source: CompositeRouteSource
-  group_id: number
-  public_model: string
-  target_platform: Exclude<GroupPlatform, 'composite'> | ''
-  upstream_model: string
-  endpoint: CompositeRouteEndpoint
-  route?: CompositeModelRoute
-  reason?: string
-}
+export type GroupPlatform = AccountPlatform | 'composite'
 
 export type SubscriptionType = 'standard' | 'subscription'
 
@@ -759,6 +704,72 @@ export interface ModelsListConfig {
   models: string[]
 }
 
+// 固定账号获取 Codex Model Manifest 配置（仅 openai 分组）
+export interface CodexModelsManifestConfig {
+  enabled: boolean
+  account_ids: number[]
+  fallback_to_scheduler: boolean
+  // Keep upstream-hidden Codex automatic modes (codex-auto-*) in the manifest.
+  keep_hidden_auto_modes?: boolean
+}
+
+export type CompositeRouteMatchType = 'exact' | 'prefix'
+
+export type CompositeRouteEndpoint =
+  | 'any'
+  | 'messages'
+  | 'count_tokens'
+  | 'responses'
+  | 'chat_completions'
+  | 'embeddings'
+  | 'images'
+  | 'gemini'
+
+export type CompositeRouteSource = 'route' | 'account_model' | 'account_pool' | 'detector' | string
+
+export interface CompositeModelRoute {
+  id: number
+  group_id: number
+  public_model: string
+  match_type: CompositeRouteMatchType
+  target_platform: Exclude<GroupPlatform, 'composite'>
+  upstream_model: string
+  endpoint: CompositeRouteEndpoint
+  priority: number
+  enabled: boolean
+  notes: string
+  created_at?: string
+  updated_at?: string
+}
+
+export interface CompositeModelRouteInput {
+  public_model: string
+  match_type: CompositeRouteMatchType
+  target_platform: Exclude<GroupPlatform, 'composite'>
+  upstream_model?: string
+  endpoint: CompositeRouteEndpoint
+  priority?: number
+  enabled?: boolean
+  notes?: string
+}
+
+export interface CompositeRoutePreviewRequest {
+  model: string
+  endpoint: CompositeRouteEndpoint
+}
+
+export interface CompositeRouteDecision {
+  matched: boolean
+  source: CompositeRouteSource
+  group_id: number
+  public_model: string
+  target_platform: Exclude<GroupPlatform, 'composite'> | ''
+  upstream_model: string
+  candidate_platforms?: Array<Exclude<GroupPlatform, 'composite'>>
+  endpoint: CompositeRouteEndpoint
+  route?: CompositeModelRoute
+  reason?: string
+}
 export interface ApiKey {
   id: number
   user_id: number
@@ -941,7 +952,13 @@ export interface UpdateGroupRequest {
 
 // ==================== Account & Proxy Types ====================
 
-export type AccountPlatform = 'anthropic' | 'openai' | 'gemini' | 'antigravity' | 'grok' | 'kimi' | 'zhipu' | 'deepseek' | 'minimax' | 'opencode_go' | 'typesafe' | 'command_code' | 'cline'
+/** 前端内置专属界面（图标、配色、表单等）的平台。 */
+export type KnownAccountPlatform = 'anthropic' | 'openai' | 'gemini' | 'antigravity' | 'grok' | 'kimi' | 'zhipu' | 'deepseek' | 'minimax' | 'opencode_go' | 'typesafe' | 'command_code' | 'cline' | 'ollama_cloud'
+/**
+ * 账号平台：内置平台，或后端平台清单中新登记的平台（任意字符串）。
+ * `string & {}` 保留内置平台的字面量补全。
+ */
+export type AccountPlatform = KnownAccountPlatform | (string & {})
 export type AccountType = 'oauth' | 'setup-token' | 'apikey' | 'upstream' | 'bedrock' | 'service_account'
 export type OAuthAddMethod = 'oauth' | 'setup-token'
 export type ProxyProtocol = 'http' | 'https' | 'socks5' | 'socks5h'
@@ -1145,6 +1162,132 @@ export interface UpstreamBillingRatesResponse {
   page_size: number
 }
 
+export type OllamaCloudUsageStatus = 'ok' | 'unauthorized' | 'failed'
+
+export interface OllamaCloudUsageWindow {
+  used_percent: number
+  reset_at?: string
+  reset_text?: string
+}
+
+export interface OllamaCloudUsageModel {
+  model: string
+  window: 'five_hour' | 'seven_day'
+  requests: number
+}
+
+export interface OllamaCloudUsageData {
+  plan?: string
+  five_hour?: OllamaCloudUsageWindow
+  seven_day?: OllamaCloudUsageWindow
+  balance?: string
+  models?: OllamaCloudUsageModel[]
+}
+
+export interface OllamaCloudUsageSnapshot {
+  status: OllamaCloudUsageStatus
+  data?: OllamaCloudUsageData
+  fetched_at?: string
+  last_attempt_at: string
+  next_refresh_at: string
+  failure_count?: number
+  http_status?: number
+  last_error?: string
+}
+
+export interface OllamaCloudUsageState {
+  account_id: number
+  eligible: boolean
+  /** eligible=false 的原因码（后端 EligibleReason，"" 缺省表示合格）。 */
+  eligible_reason?: 'platform_not_eligible' | 'wrong_account_type' | 'unsupported_base_url'
+  /** 双额度模式：legacy=5h/7d 滚动窗口，credits=月度美元信用池；非 ollama_cloud 平台缺省。 */
+  mode?: 'ollama_legacy' | 'ollama_credits'
+  /** credits 模式的月度信用池（USD，credentials.monthly_credit_usd）；未录入时缺省。 */
+  monthly_credit_usd?: number
+  configured: boolean
+  auto_refresh_enabled: boolean
+  encryption_key_configured: boolean
+  snapshot?: OllamaCloudUsageSnapshot
+}
+
+export interface OllamaCloudUsageSettings {
+  enabled: boolean
+  /** Max wait while model requests keep arriving (minutes). */
+  interval_minutes: number
+  /** Trailing quiet period after the latest model request (minutes). */
+  debounce_minutes: number
+}
+
+export type OpenCodeGoUsageStatus = 'ok' | 'unauthorized' | 'failed'
+
+export interface OpenCodeGoUsageWindow {
+  status?: string
+  percent: number
+  resets_at?: string
+}
+
+export interface OpenCodeGoUsageData {
+  rolling?: OpenCodeGoUsageWindow
+  weekly?: OpenCodeGoUsageWindow
+  monthly?: OpenCodeGoUsageWindow
+}
+
+export interface OpenCodeGoUsageSnapshot {
+  status: OpenCodeGoUsageStatus
+  data?: OpenCodeGoUsageData
+  fetched_at?: string
+  last_attempt_at?: string
+  next_refresh_at?: string
+  failure_count?: number
+  http_status?: number
+  last_error?: string
+}
+
+export interface OpenCodeGoUsageState {
+  account_id: number
+  eligible: boolean
+  auto_refresh_enabled: boolean
+  snapshot?: OpenCodeGoUsageSnapshot
+}
+
+export interface OpenCodeGoUsageSettings {
+  enabled: boolean
+  /** Max wait while model requests keep arriving (minutes). */
+  interval_minutes: number
+  /** Trailing quiet period after the latest model request (minutes). */
+  debounce_minutes: number
+}
+
+export interface GrokCatalogScope {
+  account_id: number
+  account_type: string
+  endpoint: string
+  fingerprint: string
+}
+
+export interface GrokCatalogAttempt {
+  started_at: string
+  finished_at: string
+  status: string
+  error_code?: string
+  scope?: GrokCatalogScope
+}
+
+export interface GrokModelDiagnosticItem {
+  requested: string
+  upstream?: string
+  status: string
+}
+
+export interface GrokModelDiagnostics {
+  state: string
+  endpoint?: string
+  fetched_at?: string
+  expires_at?: string
+  models: string[]
+  last_attempt?: GrokCatalogAttempt
+  mappings: GrokModelDiagnosticItem[]
+}
 export interface Account {
   id: number
   name: string
@@ -1168,6 +1311,24 @@ export interface Account {
     codex_reset_credit_snapshot?: {
       available_count?: number
       credits?: { expires_at?: string }[]
+    }
+    codex_credits_snapshot?: {
+      credits: { has_credits: boolean; unlimited: boolean; balance: string | null } | null
+      fetched_at: number
+    }
+    codex_referral_snapshot?: import('./openaiReferrals').OpenAIReferralEligibility | null
+    auto_reset_credit_enabled?: boolean
+    auto_reset_credit_5h_disabled?: boolean
+    auto_reset_credit_7d_disabled?: boolean
+    auto_reset_credit_5h_threshold?: number
+    auto_reset_credit_7d_threshold?: number
+    codex_auto_reset_credit_state?: {
+      status?: 'checking' | 'available' | 'resetting' | 'success' | 'no_credit' | 'failed'
+      trigger_window?: string
+      available_count?: number
+      checked_at?: string
+      last_result_at?: string
+      error_code?: string
     }
   } & Record<string, unknown>)
   proxy_id: number | null
@@ -1275,37 +1436,6 @@ export interface Account {
   ollama_cloud_usage?: OllamaCloudUsageState
   opencode_go_usage?: OpenCodeGoUsageState
   grok_model_diagnostics?: GrokModelDiagnostics
-}
-
-export interface GrokCatalogScope {
-  account_id: number
-  account_type: string
-  endpoint: string
-  fingerprint: string
-}
-
-export interface GrokCatalogAttempt {
-  started_at: string
-  finished_at: string
-  status: string
-  error_code?: string
-  scope?: GrokCatalogScope
-}
-
-export interface GrokModelDiagnosticItem {
-  requested: string
-  upstream?: string
-  status: string
-}
-
-export interface GrokModelDiagnostics {
-  state: string
-  endpoint?: string
-  fetched_at?: string
-  expires_at?: string
-  models: string[]
-  last_attempt?: GrokCatalogAttempt
-  mappings: GrokModelDiagnosticItem[]
 }
 
 export interface AccountSchedulerGroupScore {
@@ -1448,9 +1578,9 @@ export interface AccountUsageInfo {
   // 状态标记（后端自动推导）
   needs_verify?: boolean    // 需要人工验证（forbidden_type=validation）
   is_banned?: boolean       // 账号被封（forbidden_type=violation）
-  needs_reauth?: boolean    // token 失效需重新授权（401）
+  needs_reauth?: boolean    // 已确认需要重新授权
 
-  // 机器可读错误码：forbidden / unauthenticated / rate_limited / network_error
+  // 机器可读错误码：forbidden / unauthenticated / access_token_expired / rate_limited / network_error
   error_code?: string
 
   error?: string            // usage 获取失败时的错误信息
@@ -2721,98 +2851,6 @@ export interface AffiliateRebateTier {
   min_invitees: number
   min_recharge: number
   rebate_rate_percent: number | null
-}
-
-export interface CodexModelsManifestConfig {
-  enabled: boolean
-  account_ids: number[]
-  fallback_to_scheduler: boolean
-}
-
-export type OllamaCloudUsageStatus = 'ok' | 'unauthorized' | 'failed'
-
-export interface OllamaCloudUsageWindow {
-  used_percent: number
-  reset_at?: string
-  reset_text?: string
-}
-
-export interface OllamaCloudUsageModel {
-  model: string
-  window: 'five_hour' | 'seven_day'
-  requests: number
-}
-
-export interface OllamaCloudUsageData {
-  plan?: string
-  five_hour?: OllamaCloudUsageWindow
-  seven_day?: OllamaCloudUsageWindow
-  balance?: string
-  models?: OllamaCloudUsageModel[]
-}
-
-export interface OllamaCloudUsageSnapshot {
-  status: OllamaCloudUsageStatus
-  data?: OllamaCloudUsageData
-  fetched_at?: string
-  last_attempt_at: string
-  next_refresh_at: string
-  failure_count?: number
-  http_status?: number
-  last_error?: string
-}
-
-export interface OllamaCloudUsageState {
-  account_id: number
-  eligible: boolean
-  configured: boolean
-  auto_refresh_enabled: boolean
-  encryption_key_configured: boolean
-  snapshot?: OllamaCloudUsageSnapshot
-}
-
-export interface OllamaCloudUsageSettings {
-  enabled: boolean
-  interval_minutes: number
-  debounce_minutes: number
-}
-
-export type OpenCodeGoUsageStatus = 'ok' | 'unauthorized' | 'failed'
-
-export interface OpenCodeGoUsageWindow {
-  status?: string
-  percent: number
-  resets_at?: string
-}
-
-export interface OpenCodeGoUsageData {
-  rolling?: OpenCodeGoUsageWindow
-  weekly?: OpenCodeGoUsageWindow
-  monthly?: OpenCodeGoUsageWindow
-}
-
-export interface OpenCodeGoUsageSnapshot {
-  status: OpenCodeGoUsageStatus
-  data?: OpenCodeGoUsageData
-  fetched_at?: string
-  last_attempt_at?: string
-  next_refresh_at?: string
-  failure_count?: number
-  http_status?: number
-  last_error?: string
-}
-
-export interface OpenCodeGoUsageState {
-  account_id: number
-  eligible: boolean
-  auto_refresh_enabled: boolean
-  snapshot?: OpenCodeGoUsageSnapshot
-}
-
-export interface OpenCodeGoUsageSettings {
-  enabled: boolean
-  interval_minutes: number
-  debounce_minutes: number
 }
 
 export type AccountListItem = Omit<Account, 'groups'>

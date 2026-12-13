@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,22 +20,37 @@ import (
 // 渠道监控「配额模式」的配额抓取器。
 //
 // 不直接对接上游，而是把账号侧现成的用量服务归一成 domain.MonitorQuotaSnapshot：
-//   - openai / anthropic / gemini / grok → AccountUsageService.GetUsage
-//
-// fork 不接 CNProviderQuota / CNProviderBalance，也不为 antigravity 单独扩
-// monitor provider；非四家平台一律产出 error 快照。
+//   - 海外 5 家（anthropic/openai/gemini/antigravity/grok）→ AccountUsageService.GetUsageForAccount
+//   - 国产 coding plan（kimi/zhipu/deepseek）→ CNProviderQuotaService.QueryUsageForAccount
+//   - 国产 payg（kimi/deepseek）→ CNProviderBalanceService.QueryBalanceForAccount
+//     （zhipu payg 无公开余额端点，探测会返回该错误，原样透出）
+//   - ollama_cloud → 账号 extra 里的官方用量快照（OllamaCloudUsageService 随请求
+//     活动被动维护，此处只读取、不实时探测；数据可能陈旧，FetchedAt 如实透出）
+// 数据源统一接受已加载的 *Account：fetchUncached 路由前 GetByID 一次并传下去，
+// 下游服务不再各自重载（每次 GetByID 含 proxies/groups 联查）。
 //
 // Fetch 永不返回 error：所有失败都降级为 Success=false 的快照照常入库，
 // 由 deriveQuotaCheckResult 推导为 failed/error 状态。
 //
-// 多个监控可能关联同一账号，而 interval 最小 15s，所以快照统一带 TTL 缓存
-// （成功 monitorQuotaFetchCacheTTL、失败 monitorQuotaErrorCacheTTL 负缓存），
-// 防止打爆上游配额端点；同账号的并发抓取由 singleflight 合并为一次上游查询。
+// 多个监控可能关联同一账号，而 interval 最小 15s 且国产配额服务自身无缓存，
+// 所以快照统一带 TTL 缓存（成功 monitorQuotaFetchCacheTTL、失败
+// monitorQuotaErrorCacheTTL 负缓存），防止打爆上游配额端点；同账号的并发
+// 抓取由 singleflight 合并为一次上游查询。
 
 // monitorUsageSource 海外平台账号用量查询（AccountUsageService 天然满足）。
-// fork 签名是 GetUsage(ctx, accountID)，不是 origin 的 GetUsageForAccount。
+// 传已加载的 *Account：fetchUncached 只 GetByID 一次，下游不再重复加载。
 type monitorUsageSource interface {
-	GetUsage(ctx context.Context, accountID int64, force ...bool) (*UsageInfo, error)
+	GetUsageForAccount(ctx context.Context, account *Account, force ...bool) (*UsageInfo, error)
+}
+
+// monitorCNQuotaSource 国产 coding plan 滚动窗口额度探测（CNProviderQuotaService 天然满足）。
+type monitorCNQuotaSource interface {
+	QueryUsageForAccount(ctx context.Context, account *Account) (*CNProviderQuotaProbeResult, error)
+}
+
+// monitorCNBalanceSource 国产 payg 余额探测（CNProviderBalanceService 天然满足）。
+type monitorCNBalanceSource interface {
+	QueryBalanceForAccount(ctx context.Context, account *Account) (*CNProviderBalanceResult, error)
 }
 
 // monitorAccountSource 账号加载（AccountRepository 天然满足）。
@@ -45,8 +61,12 @@ type monitorAccountSource interface {
 // ChannelMonitorQuotaFetcher 配额抓取器（成功/失败快照均带 TTL 缓存，
 // 同账号并发抓取由 singleflight 合并）。
 type ChannelMonitorQuotaFetcher struct {
-	usage    monitorUsageSource
-	accounts monitorAccountSource
+	usage     monitorUsageSource
+	cnQuota   monitorCNQuotaSource
+	cnBalance monitorCNBalanceSource
+	accounts  monitorAccountSource
+	// balanceThreshold cn_balance 余额告警阈值（与账号停调共用配置，见 monitorBalanceThreshold）。
+	balanceThreshold float64
 
 	mu     sync.Mutex
 	cache  map[int64]monitorQuotaCacheEntry
@@ -59,22 +79,42 @@ type monitorQuotaCacheEntry struct {
 }
 
 // NewChannelMonitorQuotaFetcher 构造配额抓取器。
-// cfg 保留以对齐 wire 签名；fork 不读 CN 余额阈值。
+// 参数取具体服务类型以便 wire 直连；单元测试在同包内用 struct 字面量注入 stub。
 func NewChannelMonitorQuotaFetcher(
 	usage *AccountUsageService,
+	cnQuota *CNProviderQuotaService,
+	cnBalance *CNProviderBalanceService,
 	accounts AccountRepository,
-	_ *config.Config,
+	cfg *config.Config,
 ) *ChannelMonitorQuotaFetcher {
 	f := &ChannelMonitorQuotaFetcher{
-		cache: make(map[int64]monitorQuotaCacheEntry),
+		cache:            make(map[int64]monitorQuotaCacheEntry),
+		balanceThreshold: monitorBalanceThreshold(cfg),
 	}
 	if usage != nil {
 		f.usage = usage
+	}
+	if cnQuota != nil {
+		f.cnQuota = cnQuota
+	}
+	if cnBalance != nil {
+		f.cnBalance = cnBalance
 	}
 	if accounts != nil {
 		f.accounts = accounts
 	}
 	return f
+}
+
+// monitorBalanceThreshold 余额告警阈值，与账号停调（CNProviderBalanceCheckService）
+// 共用 gateway.cn_providers.balance_threshold，保证监控 degraded 与调度器停调
+// 口径一致（任一币种达标即健康）。未配置/非正值时回退 viper 默认 0.5（config.go），
+// 避免 0 阈值下「余额=0 也不告警」相对旧 `<=0` 判定的回归。
+func monitorBalanceThreshold(cfg *config.Config) float64 {
+	if cfg != nil && cfg.Gateway.CNProviders.BalanceThreshold > 0 {
+		return cfg.Gateway.CNProviders.BalanceThreshold
+	}
+	return 0.5
 }
 
 // LoadAccount 加载账号（不走缓存）。供 Create/Update 时校验
@@ -100,20 +140,11 @@ func (f *ChannelMonitorQuotaFetcher) Fetch(ctx context.Context, accountID int64)
 		return cached
 	}
 
-	// singleflight 合并同账号并发抓取；脱离调用方 ctx，
+	// singleflight 合并同账号并发抓取；脱离调用方 ctx（仿 CN 配额服务），
 	// 避免某个监控的取消波及共享同一账号的其他监控。
 	key := "monitor-quota:" + strconv.FormatInt(accountID, 10)
 	ch := f.flight.DoChan(key, func() (any, error) {
-		fetchCtx, cancel := context.WithTimeout(context.Background(), monitorQuotaFetchTimeout)
-		defer cancel()
-		snapshot := f.fetchUncached(fetchCtx, accountID, time.Now())
-		// 失败也进短 TTL 负缓存：凭据失效/故障期间不必每次调度都打上游。
-		ttl := monitorQuotaFetchCacheTTL
-		if !snapshot.Success {
-			ttl = monitorQuotaErrorCacheTTL
-		}
-		f.storeSnapshot(accountID, snapshot, time.Now().Add(ttl))
-		return snapshot, nil
+		return f.fetchShared(accountID), nil
 	})
 	select {
 	case <-ctx.Done():
@@ -125,6 +156,33 @@ func (f *ChannelMonitorQuotaFetcher) Fetch(ctx context.Context, accountID int64)
 		}
 		return snapshot
 	}
+}
+
+// fetchShared 是 singleflight 的执行体：抓取一次并写入缓存，结果由同一 key 上
+// 所有等待者共享。
+//
+// 开头必须重查缓存。Fetch 顶部的 cachedSnapshot 与下面的 flight.DoChan 之间有一个
+// 窗口：期间另一个 goroutine 的 flight 可能已经跑完、写好缓存，并且它的 singleflight
+// key 也已被摘掉，于是本 goroutine 不会并入那次飞行，而是另起一个新的、对同一账号
+// 再打一次上游——正是 singleflight 要消除的那种重复查询。
+//
+// 这次重查一定命中，所以合并是确定的而不是尽力而为：storeSnapshot 发生在本函数
+// 返回之前，而 singleflight 删 key 发生在返回之后，因此「能新起一次飞行」必然蕴含
+// 「上一次的快照已经可见」。
+func (f *ChannelMonitorQuotaFetcher) fetchShared(accountID int64) *domain.MonitorQuotaSnapshot {
+	if cached, ok := f.cachedSnapshot(accountID, time.Now()); ok {
+		return cached
+	}
+	fetchCtx, cancel := context.WithTimeout(context.Background(), monitorQuotaFetchTimeout)
+	defer cancel()
+	snapshot := f.fetchUncached(fetchCtx, accountID, time.Now())
+	// 失败也进短 TTL 负缓存：凭据失效/故障期间不必每次调度都打上游。
+	ttl := monitorQuotaFetchCacheTTL
+	if !snapshot.Success {
+		ttl = monitorQuotaErrorCacheTTL
+	}
+	f.storeSnapshot(accountID, snapshot, time.Now().Add(ttl))
+	return snapshot
 }
 
 func (f *ChannelMonitorQuotaFetcher) cachedSnapshot(accountID int64, now time.Time) (*domain.MonitorQuotaSnapshot, bool) {
@@ -157,20 +215,30 @@ func (f *ChannelMonitorQuotaFetcher) fetchUncached(ctx context.Context, accountI
 		return quotaErrorSnapshot("usage", "linked account not found", now)
 	}
 
+	// 账号只在路由前加载这一次；已加载的 account 直接传给数据源
+	// （GetUsageForAccount / QueryUsageForAccount / QueryBalanceForAccount），
+	// 下游服务不再各自 GetByID（每次含 proxies/groups 联查）。
 	switch account.Platform {
-	case domain.PlatformOpenAI, domain.PlatformAnthropic, domain.PlatformGemini, domain.PlatformGrok:
-		return f.fetchUsage(ctx, accountID, now)
+	case domain.PlatformKimi, domain.PlatformZhipu, domain.PlatformDeepseek, domain.PlatformMiniMax:
+		if account.IsCodingPlan() {
+			return f.fetchCNQuota(ctx, account, now)
+		}
+		return f.fetchCNBalance(ctx, account, now)
+	case domain.PlatformOpenCodeGo:
+		return f.fetchCNQuota(ctx, account, now)
+	case domain.PlatformOllamaCloud:
+		return f.fetchOllamaCloudQuota(account, now)
 	default:
-		return quotaErrorSnapshot("usage", "unsupported platform for quota fetch", now)
+		return f.fetchUsage(ctx, account, now)
 	}
 }
 
-// fetchUsage 海外平台：AccountUsageService.GetUsage → 快照。
-func (f *ChannelMonitorQuotaFetcher) fetchUsage(ctx context.Context, accountID int64, now time.Time) *domain.MonitorQuotaSnapshot {
+// fetchUsage 海外平台：AccountUsageService.GetUsageForAccount → 快照。
+func (f *ChannelMonitorQuotaFetcher) fetchUsage(ctx context.Context, account *Account, now time.Time) *domain.MonitorQuotaSnapshot {
 	if f.usage == nil {
 		return quotaErrorSnapshot("usage", "usage service is not configured", now)
 	}
-	usage, err := f.usage.GetUsage(ctx, accountID)
+	usage, err := f.usage.GetUsageForAccount(ctx, account)
 	if err != nil {
 		msg := truncateMessage(sanitizeErrorMessage(err.Error()))
 		return &domain.MonitorQuotaSnapshot{
@@ -184,7 +252,7 @@ func (f *ChannelMonitorQuotaFetcher) fetchUsage(ctx context.Context, accountID i
 	if usage == nil {
 		return quotaErrorSnapshot("usage", "usage service returned no data", now)
 	}
-	// openai/gemini/grok 的失败多走「值通道」（err==nil 但错误
+	// openai/gemini/antigravity/grok 的失败多走「值通道」（err==nil 但错误
 	// 降级在 UsageInfo 字段里），必须显式识别，否则会被误判为 operational。
 	if failed, credInvalid, msg := usageFailureInfo(usage); failed {
 		return &domain.MonitorQuotaSnapshot{
@@ -218,15 +286,15 @@ func usageQuotaTiers(usage *UsageInfo) []domain.MonitorQuotaTier {
 	appendProgressTier(&tiers, "7d", "", usage.SevenDay)
 	appendProgressTier(&tiers, "7d-sonnet", "", usage.SevenDaySonnet)
 	appendProgressTier(&tiers, "7d-fable", "", usage.SevenDayFable)
+	appendProgressTier(&tiers, "30d", "", usage.ThirtyDay)
 	// Gemini 多档日配额：同 Window 不同 Label。
 	appendProgressTier(&tiers, "daily", "shared", usage.GeminiSharedDaily)
 	appendProgressTier(&tiers, "daily", "pro", usage.GeminiProDaily)
 	appendProgressTier(&tiers, "daily", "flash", usage.GeminiFlashDaily)
-	// Grok requests/tokens 两个日窗口。
+	// Grok requests/tokens 两个日窗口 + 月度计费窗口。
 	appendQuotaWindowTier(&tiers, "daily", "requests", usage.GrokRequestQuota)
 	appendQuotaWindowTier(&tiers, "daily", "tokens", usage.GrokTokenQuota)
-	// UsageInfo 可能附带 per-model 总量额度（Antigravity 字段名），Label = 模型名。
-	// 这不是 CN fetcher，只映射账号用量服务已有字段。
+	// Antigravity per-model 总量额度，Label = 模型名（按名排序保证输出稳定）。
 	for _, model := range sortedQuotaModelNames(usage.AntigravityQuota) {
 		q := usage.AntigravityQuota[model]
 		if q == nil {
@@ -299,6 +367,224 @@ func sortedQuotaModelNames(quotas map[string]*AntigravityModelQuota) []string {
 	return names
 }
 
+// fetchCNQuota 国产 coding plan：CNProviderQuotaService.QueryUsageForAccount → 快照。
+func (f *ChannelMonitorQuotaFetcher) fetchCNQuota(ctx context.Context, account *Account, now time.Time) *domain.MonitorQuotaSnapshot {
+	if f.cnQuota == nil {
+		return quotaErrorSnapshot("cn_quota", "cn quota service is not configured", now)
+	}
+	result, err := f.cnQuota.QueryUsageForAccount(ctx, account)
+	if err != nil {
+		msg := truncateMessage(sanitizeErrorMessage(err.Error()))
+		return &domain.MonitorQuotaSnapshot{
+			Source:            "cn_quota",
+			Success:           false,
+			CredentialInvalid: isCredentialErrorMessage(msg),
+			Error:             msg,
+			FetchedAt:         now,
+		}
+	}
+	snapshot := &domain.MonitorQuotaSnapshot{
+		Source:    "cn_quota",
+		Success:   result.Success,
+		PlanLevel: result.PlanLevel,
+		Error:     result.Error,
+		FetchedAt: now,
+	}
+	// 只有 401/403 判凭据失效（与 fetchCNBalance 口径一致）：CN quota 服务的
+	// CredentialValid 仅在成功路径置 true，若按 `!Success && !CredentialValid`
+	// 推导，500/429/智谱业务错误全会被误判为 failed。
+	if !result.Success && (result.StatusCode == 401 || result.StatusCode == 403) {
+		snapshot.CredentialInvalid = true
+	}
+	if len(result.Tiers) > 0 {
+		snapshot.Tiers = make([]domain.MonitorQuotaTier, 0, len(result.Tiers))
+		for _, t := range result.Tiers {
+			snapshot.Tiers = append(snapshot.Tiers, domain.MonitorQuotaTier{
+				Window:      t.Window,
+				UsedPercent: t.UsedPercent,
+				ResetAt:     t.ResetAt,
+			})
+		}
+	}
+	if !snapshot.Success {
+		snapshot.Error = firstNonEmpty(snapshot.Error, "cn quota probe failed")
+	}
+	return snapshot
+}
+
+// fetchCNBalance 国产 payg：CNProviderBalanceService.QueryBalanceForAccount → 快照。
+func (f *ChannelMonitorQuotaFetcher) fetchCNBalance(ctx context.Context, account *Account, now time.Time) *domain.MonitorQuotaSnapshot {
+	if f.cnBalance == nil {
+		return quotaErrorSnapshot("cn_balance", "cn balance service is not configured", now)
+	}
+	result, err := f.cnBalance.QueryBalanceForAccount(ctx, account)
+	if err != nil {
+		msg := truncateMessage(sanitizeErrorMessage(err.Error()))
+		return &domain.MonitorQuotaSnapshot{
+			Source:            "cn_balance",
+			Success:           false,
+			CredentialInvalid: isCredentialErrorMessage(msg),
+			Error:             msg,
+			FetchedAt:         now,
+		}
+	}
+	snapshot := &domain.MonitorQuotaSnapshot{
+		Source:    "cn_balance",
+		Success:   result.Success,
+		Currency:  result.Currency,
+		Error:     result.Error,
+		FetchedAt: now,
+	}
+	if result.Success {
+		balance := result.Balance
+		snapshot.Balance = &balance
+		// 与账号停调（checkOne）同口径：上游标记不可用或全部币种低于阈值
+		// 才告警，任一币种达标即健康（余额 5 元/阈值 10 元的账号调度器已
+		// 停调，监控不能仍绿灯）。
+		snapshot.BalanceLow = !result.Available || allCNBalancesBelowThreshold(result, f.balanceThreshold)
+	} else if result.StatusCode == 401 || result.StatusCode == 403 {
+		snapshot.CredentialInvalid = true
+	}
+	if len(result.Balances) > 0 {
+		snapshot.Balances = make([]domain.MonitorBalance, 0, len(result.Balances))
+		for _, b := range result.Balances {
+			snapshot.Balances = append(snapshot.Balances, domain.MonitorBalance{
+				Currency: b.Currency,
+				Balance:  b.Balance,
+			})
+		}
+	}
+	if !snapshot.Success {
+		snapshot.Error = firstNonEmpty(snapshot.Error, "cn balance probe failed")
+	}
+	return snapshot
+}
+
+// fetchOllamaCloudQuota ollama_cloud：读取 OllamaCloudUsageService 维护在账号
+// extra 里的官方用量快照（请求活动驱动的被动抓取，此处不做实时探测），映射为
+// 配额快照；FetchedAt 沿用快照真实抓取时间——静默账号的数据会陈旧，时间戳
+// 如实透出，不伪装成刚刚抓取。eligible=false（如 base_url 为反代域名）或
+// 快照缺失/失败时返回带可解释原因的错误快照，而不是笼统的「不支持用量查询」。
+func (f *ChannelMonitorQuotaFetcher) fetchOllamaCloudQuota(account *Account, now time.Time) *domain.MonitorQuotaSnapshot {
+	if reason := ollamaCloudUsageEligibilityReason(account); reason != "" {
+		return quotaErrorSnapshot("ollama_quota", "ollama cloud usage unavailable: "+ollamaCloudUsageReasonHint(reason), now)
+	}
+	snapshot := decodeOllamaCloudUsageSnapshot(account.Extra)
+	if snapshot == nil {
+		return quotaErrorSnapshot("ollama_quota",
+			"no ollama cloud usage snapshot yet; snapshots are captured from the official ollama.com usage page on request activity", now)
+	}
+	fetchedAt := now
+	if snapshot.FetchedAt != nil {
+		fetchedAt = *snapshot.FetchedAt
+	}
+	if snapshot.Status != OllamaCloudUsageStatusOK {
+		return &domain.MonitorQuotaSnapshot{
+			Source: "ollama_quota",
+			// 401 是 settings 页会话过期（抓取通道凭据），不是账号 API key 失效，
+			// 不置 CredentialInvalid——渠道本身可能仍然健康。
+			Success: false,
+			Error: truncateMessage(sanitizeErrorMessage(fmt.Sprintf(
+				"ollama cloud usage snapshot status %s (fetched at %s): %s",
+				snapshot.Status, formatOllamaCloudFetchedAt(snapshot.FetchedAt),
+				firstNonEmpty(snapshot.LastError, "unknown error")))),
+			FetchedAt: now,
+		}
+	}
+	if snapshot.Data == nil {
+		return quotaErrorSnapshot("ollama_quota",
+			fmt.Sprintf("ollama cloud usage snapshot has no data (fetched at %s)", formatOllamaCloudFetchedAt(snapshot.FetchedAt)), now)
+	}
+	out := &domain.MonitorQuotaSnapshot{
+		Source:    "ollama_quota",
+		Success:   true,
+		PlanLevel: snapshot.Data.Plan,
+		FetchedAt: fetchedAt,
+	}
+	if account.GetOllamaCloudAccountMode() == AccountModeOllamaLegacy {
+		out.Tiers = ollamaCloudQuotaTiers(snapshot.Data)
+	}
+	if balance, ok := parseOllamaCloudBalanceUSD(snapshot.Data.Balance); ok {
+		out.Balance = &balance
+		out.Currency = "USD"
+		if account.GetOllamaCloudAccountMode() == AccountModeOllamaCredits {
+			out.BalanceLow = balance <= 0 || (f.balanceThreshold > 0 && balance < f.balanceThreshold)
+		}
+	}
+	return out
+}
+
+// ollamaCloudQuotaTiers 把官方用量窗口归一为 tier 列表（窗口缺失时跳过）。
+func ollamaCloudQuotaTiers(data *OllamaCloudUsageData) []domain.MonitorQuotaTier {
+	if data == nil {
+		return nil
+	}
+	tiers := make([]domain.MonitorQuotaTier, 0, 2)
+	appendOllamaCloudQuotaTier(&tiers, "5h", data.FiveHour)
+	appendOllamaCloudQuotaTier(&tiers, "7d", data.SevenDay)
+	if len(tiers) == 0 {
+		return nil
+	}
+	return tiers
+}
+
+func appendOllamaCloudQuotaTier(tiers *[]domain.MonitorQuotaTier, window string, w *OllamaCloudUsageWindow) {
+	if w == nil {
+		return
+	}
+	tier := domain.MonitorQuotaTier{Window: window, UsedPercent: w.UsedPercent}
+	if w.ResetAt != nil {
+		tier.ResetAt = w.ResetAt.UTC().Format(time.RFC3339)
+	}
+	*tiers = append(*tiers, tier)
+}
+
+// parseOllamaCloudBalanceUSD 把官方页面抓到的余额文本（如 "$9.50" / "USD$9.50"）
+// 解析为美元数值；解析失败返回 false（余额仅作展示，无月度信用总额可用于
+// 派生百分比，故 credits 账号只透出余额，不参与 used_percent 告警）。
+func parseOllamaCloudBalanceUSD(raw string) (float64, bool) {
+	raw = strings.TrimSpace(raw)
+	sign := 1.0
+	switch {
+	case strings.HasPrefix(raw, "-"):
+		sign = -1.0
+		raw = strings.TrimSpace(raw[1:])
+	case strings.HasPrefix(raw, "+"):
+		raw = strings.TrimSpace(raw[1:])
+	}
+	raw = strings.TrimSpace(strings.TrimPrefix(raw, "USD"))
+	raw = strings.TrimSpace(strings.TrimPrefix(raw, "$"))
+	raw = strings.ReplaceAll(raw, ",", "")
+	if raw == "" || (sign < 0 && (strings.HasPrefix(raw, "-") || strings.HasPrefix(raw, "+"))) {
+		return 0, false
+	}
+	value, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0, false
+	}
+	return sign * value, true
+}
+
+// ollamaCloudUsageReasonHint 把 EligibleReason 原因码翻译成运维可读的提示
+// （原因码语义见 OllamaCloudUsageState.EligibleReason）。
+func ollamaCloudUsageReasonHint(reason string) string {
+	switch reason {
+	case ollamaCloudUsageIneligibleBaseURL:
+		return "unsupported_base_url (base_url is not the official ollama.com host; usage snapshots are only captured for official-host accounts)"
+	case ollamaCloudUsageIneligibleAccountType:
+		return "wrong_account_type (usage snapshots require an apikey account)"
+	default:
+		return reason
+	}
+}
+
+func formatOllamaCloudFetchedAt(t *time.Time) string {
+	if t == nil {
+		return "unknown"
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
 // quotaErrorSnapshot 构造统一错误快照。
 func quotaErrorSnapshot(source, message string, now time.Time) *domain.MonitorQuotaSnapshot {
 	return &domain.MonitorQuotaSnapshot{
@@ -321,8 +607,8 @@ func isCredentialErrorMessage(msg string) bool {
 		strings.Contains(msg, "authentication")
 }
 
-// usageFailureInfo 识别 GetUsage 经「值通道」返回的失败：err==nil 但把错误
-// 降级在 UsageInfo 字段里（Error/ErrorCode/状态标记）。
+// usageFailureInfo 识别 GetUsage 经「值通道」返回的失败：antigravity/grok
+// 等平台 err==nil 但把错误降级在 UsageInfo 字段里（Error/ErrorCode/状态标记）。
 // 返回 failed=false 表示可用；credentialInvalid 表示凭据失效（401/403 语义，
 // 推导为 failed 状态）；msg 为失败摘要。
 //

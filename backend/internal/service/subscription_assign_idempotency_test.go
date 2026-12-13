@@ -64,6 +64,9 @@ func (groupRepoNoop) Delete(context.Context, int64) error  { panic("unexpected D
 func (groupRepoNoop) DeleteCascade(context.Context, int64) ([]int64, error) {
 	panic("unexpected DeleteCascade call")
 }
+func (groupRepoNoop) DeleteCascadeIfEmpty(context.Context, int64) ([]int64, error) {
+	return nil, nil
+}
 func (groupRepoNoop) List(context.Context, pagination.PaginationParams) ([]Group, *pagination.PaginationResult, error) {
 	panic("unexpected List call")
 }

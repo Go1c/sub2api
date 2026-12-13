@@ -285,6 +285,27 @@ func TestUpdateExtraNilProbeRemovesKeyInsteadOfWritingJSONNull(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestBulkUpdateOpenAITierAddressChange(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		executor := &recordingSQLExecutor{result: rowsAffectedResult(1)}
+		repo := newAccountRepositoryWithSQL(nil, executor, nil)
+		updates := service.AccountBulkUpdate{Credentials: map[string]any{"base_url": "https://relay.example"}}
+		if explicit {
+			updates.Extra = map[string]any{service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true}
+		}
+		_, err := repo.BulkUpdate(context.Background(), []int64{17}, updates)
+		require.NoError(t, err)
+		require.NotEmpty(t, executor.execQueries)
+		query := normalizeSQLWhitespace(executor.execQueries[0])
+		if explicit {
+			require.NotContains(t, query, service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
+		} else {
+			require.Contains(t, query, "platform = 'openai' AND (credentials ->> 'base_url') IS DISTINCT FROM ($1::jsonb ->> 'base_url')")
+			require.Contains(t, query, "- '"+service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey+"'")
+		}
+	}
+}
+
 func TestBulkUpdateNilProbeRemovesKeyInsteadOfWritingJSONNull(t *testing.T) {
 	exec := &recordingSQLExecutor{result: rowsAffectedResult(1)}
 	repo := newAccountRepositoryWithSQL(nil, exec, nil)
@@ -476,7 +497,7 @@ func updatedAccountRows(id int64, extra string) *sqlmock.Rows {
 	now := time.Now()
 	return sqlmock.NewRows(dbaccount.Columns).AddRow(
 		id, now, now, nil, "test", nil, service.PlatformOpenAI, service.AccountTypeAPIKey,
-		[]byte(`{"api_key":"sk-test"}`), []byte(extra), nil, nil, 1, nil, 1, 1.0,
+		[]byte(`{"api_key":"sk-test"}`), []byte(extra), nil, nil, nil, 1, nil, 1, 1.0,
 		service.StatusActive, nil, nil, nil, false, true, nil, nil, nil, nil, nil, nil,
 		nil, nil, nil, service.QuotaDimensionGlobal,
 	)

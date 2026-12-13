@@ -113,6 +113,18 @@ func (r *adminUpdateUserSubRepoStub) ExpireCreditSubscriptions(context.Context) 
 func (r *adminUpdateUserSubRepoStub) MarkExpiredCreditLogged(context.Context, int64, time.Time) error {
 	panic("unexpected MarkExpiredCreditLogged")
 }
+func (r *adminUpdateUserSubRepoStub) GetByIDForUpdate(context.Context, int64) (*UserSubscription, error) {
+	panic("unexpected GetByIDForUpdate")
+}
+func (r *adminUpdateUserSubRepoStub) GetByIDIncludeDeleted(context.Context, int64) (*UserSubscription, error) {
+	panic("unexpected GetByIDIncludeDeleted")
+}
+func (r *adminUpdateUserSubRepoStub) Restore(context.Context, int64, string) (*UserSubscription, error) {
+	panic("unexpected Restore")
+}
+func (r *adminUpdateUserSubRepoStub) ExistsActiveByUserIDAndGroupID(context.Context, int64, int64) (bool, error) {
+	panic("unexpected ExistsActiveByUserIDAndGroupID")
+}
 
 type adminUpdateLedgerRepoStub struct {
 	entries []SubscriptionCreditLedgerEntry

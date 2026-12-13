@@ -309,17 +309,30 @@ import {
   PROVIDER_ANTHROPIC,
   PROVIDER_GEMINI,
   PROVIDER_GROK,
+  PROVIDER_ANTIGRAVITY,
+  PROVIDER_KIMI,
+  PROVIDER_ZHIPU,
+  PROVIDER_DEEPSEEK,
+  PROVIDER_MINIMAX,
+  PROVIDER_OPENCODE_GO,
+  PROVIDER_OLLAMA_CLOUD,
   API_MODE_CHAT_COMPLETIONS,
   API_MODE_RESPONSES,
-  DEFAULT_GROK_ENDPOINT,
-  DEFAULT_GROK_MODEL,
-  DEFAULT_INTERVAL_SECONDS,
   CHECK_MODE_PROBE,
   CHECK_MODE_QUOTA,
   CHECK_MODE_QUOTA_PROBE,
   CHECK_MODE_IQ,
   DEFAULT_IQ_QUESTION,
   DEFAULT_IQ_ANSWER,
+  DEFAULT_GROK_ENDPOINT,
+  DEFAULT_GROK_MODEL,
+  DEFAULT_KIMI_ENDPOINT,
+  DEFAULT_ZHIPU_ENDPOINT,
+  DEFAULT_DEEPSEEK_ENDPOINT,
+  DEFAULT_MINIMAX_ENDPOINT,
+  DEFAULT_OPENCODE_GO_ENDPOINT,
+  DEFAULT_OLLAMA_CLOUD_ENDPOINT,
+  DEFAULT_INTERVAL_SECONDS,
 } from '@/constants/channelMonitor'
 
 const props = defineProps<{
@@ -517,8 +530,24 @@ const providerOptions = computed<ProviderOption[]>(() => [
   { value: PROVIDER_OPENAI, label: t('monitorCommon.providers.openai') },
   { value: PROVIDER_GEMINI, label: t('monitorCommon.providers.gemini') },
   { value: PROVIDER_GROK, label: t('monitorCommon.providers.grok') },
+  { value: PROVIDER_ANTIGRAVITY, label: t('monitorCommon.providers.antigravity') },
+  { value: PROVIDER_KIMI, label: t('monitorCommon.providers.kimi') },
+  { value: PROVIDER_ZHIPU, label: t('monitorCommon.providers.zhipu') },
+  { value: PROVIDER_DEEPSEEK, label: t('monitorCommon.providers.deepseek') },
+  { value: PROVIDER_MINIMAX, label: t('monitorCommon.providers.minimax') },
+  { value: PROVIDER_OPENCODE_GO, label: t('monitorCommon.providers.opencode_go') },
+  { value: PROVIDER_OLLAMA_CLOUD, label: t('monitorCommon.providers.ollama_cloud') },
 ])
 
+// 国产 provider 预填的官方 endpoint（仅探活侧；配额模式 endpoint 可留空）。
+const PROVIDER_DEFAULT_ENDPOINTS: Partial<Record<Provider, string>> = {
+  [PROVIDER_KIMI]: DEFAULT_KIMI_ENDPOINT,
+  [PROVIDER_ZHIPU]: DEFAULT_ZHIPU_ENDPOINT,
+  [PROVIDER_DEEPSEEK]: DEFAULT_DEEPSEEK_ENDPOINT,
+  [PROVIDER_MINIMAX]: DEFAULT_MINIMAX_ENDPOINT,
+  [PROVIDER_OPENCODE_GO]: DEFAULT_OPENCODE_GO_ENDPOINT,
+  [PROVIDER_OLLAMA_CLOUD]: DEFAULT_OLLAMA_CLOUD_ENDPOINT,
+}
 interface CheckModeOption {
   value: CheckMode
   label: string
@@ -690,6 +719,9 @@ function selectProvider(provider: Provider) {
     previousProvider === PROVIDER_GROK && form.endpoint === DEFAULT_GROK_ENDPOINT
   const clearGrokModel =
     previousProvider === PROVIDER_GROK && form.primary_model === DEFAULT_GROK_MODEL
+  const clearPrevDefaultEndpoint =
+    !!PROVIDER_DEFAULT_ENDPOINTS[previousProvider] &&
+    form.endpoint === PROVIDER_DEFAULT_ENDPOINTS[previousProvider]
   form.provider = provider
   form.account_id = null
   pinnedAccount.value = null
@@ -699,8 +731,10 @@ function selectProvider(provider: Provider) {
     if (!form.primary_model.trim()) form.primary_model = DEFAULT_GROK_MODEL
     return
   }
-  if (clearGrokEndpoint) form.endpoint = ''
+  if (clearGrokEndpoint || clearPrevDefaultEndpoint) form.endpoint = ''
   if (clearGrokModel) form.primary_model = ''
+  const defaultEndpoint = PROVIDER_DEFAULT_ENDPOINTS[provider]
+  if (defaultEndpoint && !form.endpoint.trim()) form.endpoint = defaultEndpoint
 }
 
 // Clear api_key whenever provider changes to avoid cross-provider key mismatch.

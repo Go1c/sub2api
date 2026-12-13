@@ -39,7 +39,7 @@ func (s *RedeemCacheSuite) TestIncrementAndGetRedeemAttemptCount() {
 
 	ttl, err := s.rdb.TTL(s.ctx, key).Result()
 	require.NoError(s.T(), err, "TTL")
-	s.AssertTTLWithin(ttl, redeemRateLimitWindow-time.Second, redeemRateLimitWindow)
+	s.AssertTTLWithin(ttl, redeemRateLimitDuration-time.Second, redeemRateLimitDuration)
 }
 
 func (s *RedeemCacheSuite) TestIncrementDoesNotRefreshFixedWindow() {
@@ -67,7 +67,7 @@ func (s *RedeemCacheSuite) TestIncrementRepairsMissingTTL() {
 	require.Equal(s.T(), 6, count)
 	ttl, err = s.rdb.PTTL(s.ctx, key).Result()
 	require.NoError(s.T(), err)
-	s.AssertTTLWithin(ttl, redeemRateLimitWindow-time.Second, redeemRateLimitWindow)
+	s.AssertTTLWithin(ttl, redeemRateLimitDuration-time.Second, redeemRateLimitDuration)
 }
 
 func (s *RedeemCacheSuite) TestIncrementRedeemAttemptCountUsesFixedOneHourWindow() {

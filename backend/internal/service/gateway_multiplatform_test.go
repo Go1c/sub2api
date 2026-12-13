@@ -3600,8 +3600,3 @@ func (m *mockGatewayCacheForPlatform) UpsertGrokVideoPendingBilling(_ context.Co
 func (m *mockGatewayCacheForPlatform) ReleaseGrokVideoBilled(_ context.Context, _ string) error {
 	return nil
 }
-
-// modelRoutingAppliesToPlatform from internal/service/gateway_scheduling.go
-func modelRoutingAppliesToPlatform(targetPlatform, groupPlatform string) bool {
-	panic("compile stub")
-}

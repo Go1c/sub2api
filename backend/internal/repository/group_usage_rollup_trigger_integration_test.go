@@ -479,6 +479,11 @@ func setGroupUsageRollupTriggerSearchPath(ctx context.Context, tx *sql.Tx, quote
 	return err
 }
 
+func setGroupUsageRollupTriggerTimeZone(ctx context.Context, tx *sql.Tx, name string) error {
+	_, err := tx.ExecContext(ctx, "SET LOCAL TIME ZONE "+pq.QuoteLiteral(name))
+	return err
+}
+
 func waitForGroupUsageRollupStateLock(
 	ctx context.Context,
 	backendPID int,
