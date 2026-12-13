@@ -3,8 +3,7 @@ package service
 import (
 	"context"
 	"strings"
-
-	"github.com/Wei-Shaw/sub2api/internal/config"
+	"time"
 )
 
 // DiagnoseModelAvailabilityForPlatform reports whether the requested model
@@ -40,41 +39,85 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
 	}
 
-	platform = normalizeOpenAICompatiblePlatform(platform)
+	poolActive := openAICompositePoolActive(ctx)
+	var platforms []string
+	cachePlatform := NormalizeOpenAICompatiblePlatform(platform)
+	if poolActive {
+		platforms = activeCompositePoolPlatformsForDiagnosis(ctx)
+		if len(platforms) == 0 {
+			return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
+		}
+		cachePlatform = "pool:" + strings.Join(platforms, ",")
+	} else {
+		platforms = []string{cachePlatform}
+	}
 	queryGroupID := groupID
 	includeGrouped := false
-	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+	if s.cfg.UsesSharedSimpleModePool() {
 		queryGroupID = nil
 		includeGrouped = true
 	}
-	accounts, err := s.accountRepo.ListModelAvailabilityCandidates(
-		ctx,
-		queryGroupID,
-		[]string{platform},
-		includeGrouped,
-	)
-	if err != nil {
-		// Conservative fallback so the caller keeps returning 503; we do not
-		// want a transient lookup failure to flip into 404 model_not_found.
-		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
+	key := modelAvailabilityDiagnosisCacheKey{
+		platform:   cachePlatform,
+		model:      requestedModel,
+		noGroup:    queryGroupID == nil,
+		grouped:    includeGrouped,
+		contextKey: modelAvailabilityDiagnosisContextKey(ctx),
 	}
+	if queryGroupID != nil {
+		key.groupID = *queryGroupID
+	}
+	return s.modelAvailabilityDiagCache.getOrLoad(key, func() (ModelAvailabilityDiagnosis, bool) {
+		accounts, err := s.accountRepo.ListModelAvailabilityCandidates(
+			ctx,
+			queryGroupID,
+			platforms,
+			includeGrouped,
+		)
+		if err != nil {
+			// Conservative fallback so the caller keeps returning 503; we do
+			// not want a transient lookup failure to flip into 404
+			// model_not_found. Do not cache the failure: the next request
+			// retries.
+			return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}, false
+		}
 
-	diag := ModelAvailabilityDiagnosis{}
-	for i := range accounts {
-		diag.HasAccountsInPool = true
-		// Mirrors the per-candidate filter used during account selection
-		// (openai_account_scheduler.isAccountRequestCompatible): empty
-		// model_mapping accepts everything; otherwise the explicit / wildcard
-		// mapping must match. Hidden Luna also counts when the account opts in
-		// or when the Terra fallback would be schedulable.
-		if hiddenIngress && accountExplicitlyServesOpenAIHiddenLuna(&accounts[i]) && accounts[i].IsModelSupported(lunaModel) {
-			diag.HasModelSupport = true
-			return diag
+		diag := ModelAvailabilityDiagnosis{}
+		var earliestRecovery time.Duration
+		// A supporting account with no persisted cooldown is waiting on a runtime
+		// filter (quota, RPM, window cost, ...) whose recovery time is unknown, so
+		// the pool-level hint must be omitted rather than inflated by a cooling peer.
+		hasUncooledCandidate := false
+		for i := range accounts {
+			diag.HasAccountsInPool = true
+			if isRetiredOpenAISubscriptionModel(&accounts[i], resolveOpenAIAccountUpstreamModelForRequest(&accounts[i], fallbackModel, false)) {
+				diag.HasRetiredSubscriptionModel = true
+			}
+			supported := false
+			cooldownModel := fallbackModel
+			if hiddenIngress && accountExplicitlyServesOpenAIHiddenLuna(&accounts[i]) && accounts[i].IsModelSupported(lunaModel) {
+				supported = true
+				cooldownModel = lunaModel
+			} else if poolActive {
+				supported = openAISchedulingModelSupported(ctx, &accounts[i], fallbackModel, false)
+			} else {
+				supported = accounts[i].IsModelSupported(fallbackModel)
+			}
+			if supported {
+				diag.HasModelSupport = true
+				if remaining := accountCooldownRemaining(ctx, &accounts[i], cooldownModel); remaining > 0 {
+					if earliestRecovery == 0 || remaining < earliestRecovery {
+						earliestRecovery = remaining
+					}
+				} else {
+					hasUncooledCandidate = true
+				}
+			}
 		}
-		if accounts[i].IsModelSupported(fallbackModel) {
-			diag.HasModelSupport = true
-			return diag
+		if hasUncooledCandidate {
+			earliestRecovery = 0
 		}
-	}
-	return diag
+		diag.RetryAfterSeconds = ceilRetryAfterSeconds(earliestRecovery, DownstreamRetryAfterMaxSeconds(s.cfg))
+		return diag, true
+	})
 }

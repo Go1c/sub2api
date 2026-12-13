@@ -154,7 +154,13 @@
                             ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-400'
                             : value === 'deepseek'
                               ? 'bg-teal-100 text-teal-700 dark:bg-teal-900/30 dark:text-teal-400'
-                              : 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400',
+                              : value === 'minimax'
+                                ? 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400'
+                              : value === 'opencode_go'
+                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300'
+                              : value === 'ollama_cloud'
+                                ? 'bg-stone-100 text-stone-800 dark:bg-stone-900/30 dark:text-stone-300'
+                                : 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400',
               ]"
             >
               <PlatformIcon :platform="value" size="xs" />
@@ -3743,7 +3749,13 @@
                                 ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-400'
                                 : group.platform === 'deepseek'
                                   ? 'bg-teal-100 text-teal-700 dark:bg-teal-900/30 dark:text-teal-400'
-                                  : 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400',
+                                  : group.platform === 'minimax'
+                                    ? 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400'
+                                  : group.platform === 'opencode_go'
+                                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300'
+                                  : group.platform === 'ollama_cloud'
+                                    ? 'bg-stone-100 text-stone-800 dark:bg-stone-900/30 dark:text-stone-300'
+                                    : 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400',
                   ]"
                 >
                   {{ t("admin.groups.platforms." + group.platform, platformLabel(group.platform)) }}
@@ -4116,7 +4128,15 @@
                   v-if="compositePreviewDecision.matched"
                   class="space-y-1 text-gray-700 dark:text-gray-300"
                 >
-                  <div>
+                  <div v-if="compositePreviewDecision.candidate_platforms?.length">
+                    {{ t("admin.groups.compositeRoutes.candidatePlatforms") }}:
+                    {{
+                      compositePreviewDecision.candidate_platforms
+                        .map((p) => formatCompositePlatform(p))
+                        .join(", ")
+                    }}
+                  </div>
+                  <div v-else>
                     {{ t("admin.groups.compositeRoutes.targetPlatform") }}:
                     {{
                       formatCompositePlatform(
@@ -4126,7 +4146,10 @@
                   </div>
                   <div class="break-all">
                     {{ t("admin.groups.compositeRoutes.upstreamModel") }}:
-                    {{ compositePreviewDecision.upstream_model }}
+                    {{
+                      compositePreviewDecision.upstream_model ||
+                      compositePreviewDecision.public_model
+                    }}
                   </div>
                 </div>
                 <div
@@ -4421,7 +4444,6 @@ import {
   supportsWebSearchPricingPlatform,
 } from "./groupsWebSearchPricing";
 import { serializeVideoModelPrices, createVideoModelPricesForm } from './groupsVideoModelPricing'
-import { createModelAllowlistState as createInitialModelAllowlistState } from './groupModelAllowlist'
 import { normalizeGroupOpenAIFast, supportsGroupOpenAIFast } from './groupsOpenAIFast'
 
 const editCodexManifestAccountNames = ref<Record<number, string>>({});
@@ -4441,15 +4463,12 @@ const createCodexManifestDefaults = (): CodexModelsManifestConfig => ({
   enabled: false,
   account_ids: [],
   fallback_to_scheduler: false,
+  keep_hidden_auto_modes: false,
 });
 
 
 const supportsLivePlatform = (platform: string): boolean =>
   platform === "openai" || platform === "composite";
-
-const createModelAllowlistState = reactive(createInitialModelAllowlistState());
-
-const editModelAllowlistState = reactive(createInitialModelAllowlistState());
 
 const createReasoningEffortPolicyRef = ref<ReasoningEffortPolicyFieldsExpose | null>(null);
 
@@ -4458,14 +4477,6 @@ const editReasoningEffortPolicyRef = ref<ReasoningEffortPolicyFieldsExpose | nul
 const editCodexManifestRef = ref<CodexManifestAccountsFieldExpose | null>(null);
 
 const editCodexManifestConfig = ref<CodexModelsManifestConfig>(createCodexManifestDefaults());
-
-const createModelAllowlistSelectedCount = computed(
-  () => createModelAllowlistState.items.filter((item) => item.selected).length,
-);
-
-const editModelAllowlistSelectedCount = computed(
-  () => editModelAllowlistState.items.filter((item) => item.selected).length,
-);
 
 const percentToDecimal = profitPercentToDecimal;
 
@@ -4983,7 +4994,6 @@ const createModelsListSelectedCount = computed(
 const editModelsListSelectedCount = computed(
   () => editModelsListState.items.filter((item) => item.selected).length,
 );
-
 
 // 账号全部不可用时兜底分组选项（创建/编辑通用）- 同平台、active、不可自身、B不可再配exhausted
 const exhaustedAccountsFallbackOptions = computed(() => {
@@ -5969,8 +5979,8 @@ const handleCreateGroup = async () => {
   if (!validateGroupReasoningMultipliers(createForm.model_pricing)) return;
   // 模型白名单：开启且没有任何条目时阻止提交，与后端 400 对齐。
   if (
-    createModelAllowlistState.enabled &&
-    createModelAllowlistSelectedCount.value === 0
+    createModelsListState.enabled &&
+    createModelsListSelectedCount.value === 0
   ) {
     appStore.showError(t("admin.groups.modelAllowlist.emptySelectionError"));
     return;
@@ -6177,6 +6187,40 @@ const handleEdit = async (group: AdminGroup) => {
   editForm.copy_accounts_from_group_ids = []; // 复制账号字段每次编辑时重置为空
   editForm.rpm_limit = group.rpm_limit ?? 0;
   resetModelsListState(editModelsListState, group.models_list_config);
+  editForm.max_reasoning_effort = normalizeReasoningEffortForPlatform(
+    group.platform,
+    group.max_reasoning_effort,
+  );
+  editForm.max_reasoning_effort_over_limit = normalizeReasoningEffortOverLimit(
+    group.max_reasoning_effort_over_limit,
+  );
+  editForm.reasoning_effort_mappings = reasoningEffortMappingsToRows(
+    group.reasoning_effort_mappings,
+    group.platform,
+  );
+  // 固定账号 manifest 配置：回显配置并异步解析已存账号名称（失败显示 #<id>）
+  const savedCodexManifestConfig =
+    group.codex_models_manifest_config ?? createCodexManifestDefaults();
+  editCodexManifestConfig.value = {
+    enabled: savedCodexManifestConfig.enabled ?? false,
+    account_ids: [...(savedCodexManifestConfig.account_ids ?? [])],
+    fallback_to_scheduler: savedCodexManifestConfig.fallback_to_scheduler ?? false,
+    keep_hidden_auto_modes: savedCodexManifestConfig.keep_hidden_auto_modes ?? false,
+  };
+  editCodexManifestAccountNames.value = {};
+  for (const id of editCodexManifestConfig.value.account_ids) {
+    adminAPI.accounts
+      .getById(id)
+      .then((account) => {
+        editCodexManifestAccountNames.value = {
+          ...editCodexManifestAccountNames.value,
+          [id]: account.name,
+        };
+      })
+      .catch(() => {
+        // 无法解析名称时由组件回退展示 #<id>，提示管理员清理脏 ID。
+      });
+  }
   // 加载模型路由规则（异步加载账号名称）
   editModelRoutingRules.value = await convertApiFormatToRoutingRules(
     group.model_routing,
@@ -6239,8 +6283,8 @@ const handleUpdateGroup = async () => {
   if (!validateGroupReasoningMultipliers(editForm.model_pricing)) return;
   // 模型白名单：开启且没有任何条目时阻止提交，与后端 400 对齐。
   if (
-    editModelAllowlistState.enabled &&
-    editModelAllowlistSelectedCount.value === 0
+    editModelsListState.enabled &&
+    editModelsListSelectedCount.value === 0
   ) {
     appStore.showError(t("admin.groups.modelAllowlist.emptySelectionError"));
     return;
@@ -6303,6 +6347,16 @@ const handleUpdateGroup = async () => {
         editModelRoutingRules.value,
       ),
       models_list_config: buildModelsListConfig(editModelsListState),
+      // 非 openai 平台提交关闭状态，与后端归一化一致
+      codex_models_manifest_config:
+        editForm.platform === "openai"
+          ? {
+              enabled: editCodexManifestConfig.value.enabled,
+              account_ids: [...editCodexManifestConfig.value.account_ids],
+              fallback_to_scheduler: editCodexManifestConfig.value.fallback_to_scheduler,
+              keep_hidden_auto_modes: editCodexManifestConfig.value.keep_hidden_auto_modes ?? false,
+            }
+          : createCodexManifestDefaults(),
       supported_model_scopes: normalizeSupportedModelScopesForPlatform(
         editForm.platform,
         editForm.supported_model_scopes,
@@ -6432,7 +6486,15 @@ const formatCompositePlatform = (platform: string) => {
 
 const compositeRouteSourceLabel = (source: string) => {
   if (source === "route") return t("admin.groups.compositeRoutes.sources.route");
-  if (source === "detector") return t("admin.groups.compositeRoutes.sources.detector");
+  if (source === "account_model") {
+    return t("admin.groups.compositeRoutes.sources.accountModel");
+  }
+  if (source === "account_pool") {
+    return t("admin.groups.compositeRoutes.sources.accountPool");
+  }
+  if (source === "detector") {
+    return t("admin.groups.compositeRoutes.sources.detector");
+  }
   return source || "—";
 };
 

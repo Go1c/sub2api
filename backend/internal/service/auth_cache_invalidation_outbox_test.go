@@ -102,6 +102,9 @@ func (c *authInvalidationCacheStub) SubscribeAuthCacheInvalidation(ctx context.C
 	}
 	return nil
 }
+func (*authInvalidationCacheStub) IncrementCreateCount(context.Context, int64, time.Duration) (int64, error) {
+	return 0, nil
+}
 
 func TestAuthCacheInvalidationWorker_FirstPassSchedulesSafetyPass(t *testing.T) {
 	repo := &authInvalidationRepoStub{}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/stretchr/testify/require"
 )
 
@@ -314,7 +315,7 @@ func TestGPT6AstraDedicatedFallbacksUseOfficialRates(t *testing.T) {
 			require.InDelta(t, 25e-6, pricing.CacheCreationPricePerTokenPriority, 1e-12)
 			require.InDelta(t, 1e-6, pricing.CacheReadPricePerToken, 1e-12)
 			require.InDelta(t, 2e-6, pricing.CacheReadPricePerTokenPriority, 1e-12)
-			require.Zero(t, pricing.LongContextInputThreshold)
+			require.Equal(t, 272_000, pricing.LongContextInputThreshold)
 		})
 	}
 }
@@ -782,7 +783,7 @@ func TestGetModelPricing_OpenAICompactAliasUsesStaticFallback(t *testing.T) {
 }
 
 func TestPricingService_Gemini4ArgonThinkingTiersUseBasePricing(t *testing.T) {
-	basePricing := &LiteLLMModelPricing{InputCostPerToken: 2e-6, OutputCostPerToken: 10e-6, CacheReadInputTokenCost: 0.1e-6}
+	basePricing := &LiteLLMModelPricing{InputCostPerToken: 4e-6, OutputCostPerToken: 20e-6, CacheReadInputTokenCost: 0.2e-6}
 	cyberPricing := &LiteLLMModelPricing{InputCostPerToken: 4e-6, OutputCostPerToken: 20e-6, CacheReadInputTokenCost: 0.2e-6}
 	svc := &PricingService{pricingData: map[string]*LiteLLMModelPricing{
 		"gemini-4-argon":                  basePricing,
@@ -828,6 +829,9 @@ func TestBillingService_Gemini4ArgonFallbacksAreBillable(t *testing.T) {
 			require.InDelta(t, tc.output, cost.OutputCost, 1e-12)
 			require.InDelta(t, tc.read, cost.CacheReadCost, 1e-12)
 			require.InDelta(t, tc.input+tc.output+tc.read, cost.TotalCost, 1e-12)
+			priority, err := svc.CalculateCostWithServiceTier(tc.model, tokens, 1, "priority")
+			require.NoError(t, err)
+			require.InDelta(t, (tc.input+tc.output+tc.read)*1.8, priority.TotalCost, 1e-12)
 		})
 	}
 }
@@ -864,7 +868,7 @@ func TestDefaultPricingIncludesGemini4ArgonRates(t *testing.T) {
 			require.Zero(t, pricing.LongContextInputTokenThreshold)
 		})
 	}
-	require.Contains(t, pricingSvc.ListModelNamesByProvider("gemini"), "gemini-4-argon")
+	require.Contains(t, pricingSvc.ListModelNamesForPlatform(domain.PlatformSpec{LiteLLMProvider: "gemini"}), "gemini-4-argon")
 }
 
 func TestBillingService_Gemini4HydrogenFallbackIsBillable(t *testing.T) {
@@ -913,7 +917,7 @@ func TestDefaultPricingIncludesGemini4HydrogenRates(t *testing.T) {
 	require.InDelta(t, 0.135e-6, pricing.CacheReadInputTokenCostPriority, 1e-15)
 	require.Zero(t, pricing.LongContextInputTokenThreshold)
 	require.Zero(t, pricing.CacheStorageCostPerTokenPerHour)
-	require.Contains(t, pricingSvc.ListModelNamesByProvider("gemini"), "gemini-4-hydrogen")
+	require.Contains(t, pricingSvc.ListModelNamesForPlatform(domain.PlatformSpec{LiteLLMProvider: "gemini"}), "gemini-4-hydrogen")
 }
 
 func TestDefaultPricingIncludesGrok47FastRates(t *testing.T) {
@@ -1076,10 +1080,10 @@ func TestParsePricingData_PreservesServiceTierPriorityFields(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// ListModelNamesByProvider
+// ListModelNamesForPlatform
 // ---------------------------------------------------------------------------
 
-func TestListModelNamesByProvider_ReturnsMatchingModels(t *testing.T) {
+func TestListModelNamesForPlatform_ReturnsMatchingModels(t *testing.T) {
 	svc := &PricingService{
 		pricingData: map[string]*LiteLLMModelPricing{
 			"claude-opus-4-5-20251101": {LiteLLMProvider: "anthropic", InputCostPerToken: 1.5e-5},
@@ -1089,45 +1093,60 @@ func TestListModelNamesByProvider_ReturnsMatchingModels(t *testing.T) {
 		},
 	}
 
-	got := svc.ListModelNamesByProvider("anthropic")
+	got := svc.ListModelNamesForPlatform(domain.PlatformSpec{LiteLLMProvider: "anthropic"})
 	require.ElementsMatch(t, []string{"claude-opus-4-5-20251101", "claude-sonnet-4-5"}, got)
 	// Must be sorted
 	require.Equal(t, "claude-opus-4-5-20251101", got[0])
 	require.Equal(t, "claude-sonnet-4-5", got[1])
 }
 
-func TestListModelNamesByProvider_CaseInsensitive(t *testing.T) {
+func TestListModelNamesForPlatform_AntigravityIncludesCatalogedGeminiMappings(t *testing.T) {
+	svc := &PricingService{pricingData: map[string]*LiteLLMModelPricing{
+		"claude-sonnet-4-6":    {LiteLLMProvider: "anthropic"},
+		"gemini-2.5-pro":       {LiteLLMProvider: "vertex_ai-language-models"},
+		"gemini-4-carbon":      {LiteLLMProvider: "gemini"},
+		"gemini-embedding-001": {LiteLLMProvider: "vertex_ai-embedding-models"},
+	}}
+	platform, ok := domain.LookupPlatform(domain.PlatformAntigravity)
+	require.True(t, ok)
+	require.Equal(t, []string{"claude-sonnet-4-6", "gemini-2.5-pro", "gemini-4-carbon"}, svc.ListModelNamesForPlatform(platform))
+	platform, ok = domain.LookupPlatform(domain.PlatformAnthropic)
+	require.True(t, ok)
+	require.Equal(t, []string{"claude-sonnet-4-6"}, svc.ListModelNamesForPlatform(platform))
+}
+
+func TestListModelNamesForPlatform_CaseInsensitive(t *testing.T) {
 	svc := &PricingService{
 		pricingData: map[string]*LiteLLMModelPricing{
 			"gpt-4o": {LiteLLMProvider: "OpenAI", InputCostPerToken: 5e-6},
 		},
 	}
 
-	got := svc.ListModelNamesByProvider("openai")
+	got := svc.ListModelNamesForPlatform(domain.PlatformSpec{LiteLLMProvider: "openai"})
 	require.Equal(t, []string{"gpt-4o"}, got)
 
-	got2 := svc.ListModelNamesByProvider("OPENAI")
+	got2 := svc.ListModelNamesForPlatform(domain.PlatformSpec{LiteLLMProvider: "OPENAI"})
 	require.Equal(t, []string{"gpt-4o"}, got2)
 }
 
-func TestListModelNamesByProvider_NoMatch(t *testing.T) {
+func TestListModelNamesForPlatform_NoMatch(t *testing.T) {
 	svc := &PricingService{
 		pricingData: map[string]*LiteLLMModelPricing{
 			"gpt-4o": {LiteLLMProvider: "openai", InputCostPerToken: 5e-6},
 		},
 	}
 
-	got := svc.ListModelNamesByProvider("anthropic")
+	got := svc.ListModelNamesForPlatform(domain.PlatformSpec{LiteLLMProvider: "anthropic"})
 	require.NotNil(t, got)
 	require.Empty(t, got)
 }
 
-func TestListModelNamesByProvider_EmptyCatalog(t *testing.T) {
+func TestListModelNamesForPlatform_EmptyCatalog(t *testing.T) {
 	svc := &PricingService{
 		pricingData: map[string]*LiteLLMModelPricing{},
 	}
 
-	got := svc.ListModelNamesByProvider("openai")
+	got := svc.ListModelNamesForPlatform(domain.PlatformSpec{LiteLLMProvider: "openai"})
 	require.NotNil(t, got)
 	require.Empty(t, got)
 }

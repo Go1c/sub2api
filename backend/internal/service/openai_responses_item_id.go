@@ -1,8 +1,10 @@
 package service
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
+	"unsafe"
 
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -53,9 +55,37 @@ func shouldStripOpenAIResponsesInputItemID(itemType, id string) bool {
 	return id == "" || len(id) > 64 || !strings.HasPrefix(id, prefix)
 }
 
+func shouldStripOpenAIResponsesNonPairCallID(itemType string) bool {
+	switch strings.TrimSpace(itemType) {
+	case "message", "reasoning", "image_generation_call":
+		return true
+	default:
+		return false
+	}
+}
+
+var (
+	openAIResponsesIDFieldBytes     = []byte(`"id"`)
+	openAIResponsesCallIDFieldBytes = []byte(`"call_id"`)
+)
+
 func sanitizeOpenAIResponsesInputItemIDs(body []byte) ([]byte, bool, error) {
+	if !bytes.Contains(body, openAIResponsesIDFieldBytes) && !bytes.Contains(body, openAIResponsesCallIDFieldBytes) && !JSONMayEscapePlainASCII(body) {
+		return body, false, nil
+	}
 	input := parseRawJSONView(body).Get("input")
 	if !input.IsArray() {
+		return body, false, nil
+	}
+	return sanitizeOpenAIResponsesInputItemIDsWithInput(body, input)
+}
+
+func sanitizeOpenAIResponsesInputItemIDsWithInput(body []byte, input gjson.Result) ([]byte, bool, error) {
+	if !input.IsArray() {
+		return body, false, nil
+	}
+	inputBytes := unsafe.Slice(unsafe.StringData(input.Raw), len(input.Raw))
+	if !bytes.Contains(inputBytes, openAIResponsesIDFieldBytes) && !bytes.Contains(inputBytes, openAIResponsesCallIDFieldBytes) && !JSONMayEscapePlainASCII(inputBytes) {
 		return body, false, nil
 	}
 
@@ -69,11 +99,30 @@ func sanitizeOpenAIResponsesInputItemIDs(body []byte) ([]byte, bool, error) {
 	input.ForEach(func(_, item gjson.Result) bool {
 		parsed := inputItem{raw: item.Raw}
 		if item.IsObject() {
-			itemType := item.Get("type")
-			id := item.Get("id")
+			var itemType, id gjson.Result
+			var seenType, seenID, seenCallID bool
+			item.ForEach(func(k, v gjson.Result) bool {
+				switch k.Str {
+				case "type":
+					if !seenType {
+						itemType = v
+						seenType = true
+					}
+				case "id":
+					if !seenID {
+						id = v
+						seenID = true
+					}
+				case "call_id":
+					if !seenCallID {
+						seenCallID = true
+					}
+				}
+				return !seenType || !seenID || !seenCallID
+			})
 			trimmedItemType := strings.TrimSpace(itemType.String())
-			parsed.stripCallID = item.Get("call_id").Exists() && shouldStripOpenAIResponsesNonPairCallID(trimmedItemType)
-			if id.Type == gjson.String {
+			parsed.stripCallID = seenCallID && shouldStripOpenAIResponsesNonPairCallID(trimmedItemType)
+			if seenID && id.Type == gjson.String {
 				parsed.stripID = shouldStripOpenAIResponsesInputItemID(trimmedItemType, id.String())
 			}
 		}

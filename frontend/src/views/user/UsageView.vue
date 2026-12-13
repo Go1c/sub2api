@@ -1,6 +1,9 @@
 <template>
   <AppLayout>
-    <UsageStatsCards :stats="usageStats" :show-account-cost="false" :strike-standard-cost="true" />
+    <UsageStatsCards v-if="usageStats" :stats="usageStats" :show-account-cost="false" :strike-standard-cost="true" />
+    <p v-else class="card p-4 text-sm text-gray-500" role="status">
+      {{ endpointStatsLoading ? t('common.loading') : t('usage.statsUnavailable') }}
+    </p>
 
     <div class="mb-6 space-y-4">
       <div class="card p-4">
@@ -915,6 +918,7 @@ const applyErrorFilters = () => {
 }
 let chartReqSeq = 0
 let statsReqSeq = 0
+let errorReqSeq = 0
 let modelStatsReqSeq = 0
 
 const formatLocalDate = (date: Date): string =>
@@ -1158,6 +1162,7 @@ const loadLogs = async () => {
 
 const loadStats = async () => {
   const seq = ++statsReqSeq
+  usageStats.value = null
   endpointStatsLoading.value = true
   try {
     const stats = await usageAPI.getStats(normalizedFilters.value)
@@ -1554,6 +1559,7 @@ const loadFilterOptions = async () => {
   }
 }
 
+
 onMounted(() => {
   loadSavedErrColumns()
   document.addEventListener('click', handleErrorColumnClickOutside)
@@ -1565,6 +1571,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  ++errorReqSeq
   abortController?.abort()
   errorAbortController?.abort()
   document.removeEventListener('click', handleErrorColumnClickOutside)

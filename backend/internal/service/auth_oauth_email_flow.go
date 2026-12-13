@@ -159,8 +159,6 @@ func (s *AuthService) RegisterOAuthEmailAccount(
 			slog.Error("oauth email register: userRepo.Create failed", "email", email, "signup_source", signupSource, "error", err.Error())
 			return nil, nil, ErrServiceUnavailable
 		}
-		slog.Error("oauth email register: userRepo.Create failed", "email", email, "signup_source", signupSource, "error", err.Error())
-		return nil, nil, ErrServiceUnavailable
 	}
 
 	tokenPair, err := s.GenerateTokenPair(ctx, user, "")

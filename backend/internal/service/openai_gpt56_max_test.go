@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -9,13 +11,59 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
 
-func TestNormalizeOpenAIReasoningEffortForGPT56(t *testing.T) {
+func TestForwardPreservesMaxInPayloadAndUsage(t *testing.T) {
+	for _, tc := range []struct{ requested, upstream string }{
+		{"gpt-6-astra", "gpt-6-astra"},
+		{"astra-public", "gpt-6-astra"},
+		{"gpt-6.3-astra", "gpt-6.3-astra"},
+		{"public", "future-model"},
+	} {
+		requestedModel := tc.requested
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream=%t", requestedModel, stream), func(t *testing.T) {
+				response := fmt.Sprintf(`{"id":"resp_astra","model":%q,"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":1,"output_tokens":2}}`, tc.upstream)
+				contentType := "application/json"
+				if stream {
+					response = "data: {\"type\":\"response.completed\",\"response\":" + response + "}\n\ndata: [DONE]\n\n"
+					contentType = "text/event-stream"
+				}
+				upstream := &httpUpstreamRecorder{resp: &http.Response{StatusCode: http.StatusOK,
+					Header: http.Header{"Content-Type": []string{contentType}}, Body: io.NopCloser(strings.NewReader(response))}}
+				svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+				account := rawGPT56ResponsesAPIKeyAccount(requestedModel, tc.upstream)
+				body, err := json.Marshal(map[string]any{"model": requestedModel, "stream": stream, "input": "hello", "reasoning": map[string]string{"effort": "max"}})
+				require.NoError(t, err)
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(string(body)))
+				SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
+				result, err := svc.Forward(context.Background(), c, account, body)
+				require.NoError(t, err)
+				require.NotNil(t, result)
+				require.Equal(t, tc.upstream, gjson.GetBytes(upstream.lastBody, "model").String())
+				require.Equal(t, "max", gjson.GetBytes(upstream.lastBody, "reasoning.effort").String())
+				require.NotNil(t, result.ReasoningEffort)
+				require.Equal(t, "max", *result.ReasoningEffort)
+				usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+				billingRepo := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
+				usageService := newOpenAIRecordUsageServiceWithBillingRepoForTest(usageRepo, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+				err = usageService.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+					Result: result, Account: account, User: &User{ID: 21}, APIKey: &APIKey{ID: 22, Group: &Group{RateMultiplier: 1}},
+				})
+				require.NoError(t, err)
+				require.NotNil(t, usageRepo.lastLog)
+				require.Equal(t, "max", *usageRepo.lastLog.ReasoningEffort)
+				require.Equal(t, "max", *usageRepo.lastLog.RequestedReasoningEffort)
+			})
+		}
+	}
+}
+
+func TestNormalizeOpenAIReasoningEffortForMaxCapableModels(t *testing.T) {
 	tests := []struct {
 		name  string
 		raw   string
@@ -23,7 +71,6 @@ func TestNormalizeOpenAIReasoningEffortForGPT56(t *testing.T) {
 		want  string
 	}{
 		{name: "Astra 保留 max", raw: "max", model: "gpt-6-astra", want: "max"},
-		{name: "GPT-6 别名保留 max", raw: "max", model: "openai/gpt-6", want: "max"},
 		{name: "Sol 保留 max", raw: "max", model: "gpt-5.6-sol", want: "max"},
 		{name: "Terra 保留 max", raw: "max", model: "openai/gpt-5.6-terra", want: "max"},
 		{name: "Luna 后缀保留 max", raw: "max", model: "gpt-5.6-luna-2026-07-09", want: "max"},
@@ -31,8 +78,15 @@ func TestNormalizeOpenAIReasoningEffortForGPT56(t *testing.T) {
 		{name: "DeepSeek Flash 保留 max", raw: "max", model: "deepseek-flash", want: "max"},
 		{name: "Kimi K31 Pro 保留 max", raw: "max", model: "k3.1-pro", want: "max"},
 		{name: "Kimi K31 Highspeed 保留 max", raw: "max", model: "kimi/k3.1-pro-highspeed", want: "max"},
-		{name: "未知 K31 别名不扩展", raw: "max", model: "k3.1", want: "xhigh"},
-		{name: "未知 K31 后缀不扩展", raw: "max", model: "k3.1-pro-preview", want: "xhigh"},
+		{name: "未知别名保留 max", raw: "max", model: "k3.1", want: "max"},
+		{name: "未知后缀保留 max", raw: "max", model: "k3.1-pro-preview", want: "max"},
+		{name: "未来模型保留 max", raw: " MAX ", model: "provider/gpt-7-next", want: "max"},
+		{name: "缺少模型信息保留 max", raw: "max", model: "", want: "max"},
+		{name: "相似版本不降档", raw: "max", model: "gpt-5.50", want: "max"},
+		{name: "第三方名称不降档", raw: "max", model: "custom-gpt-5.4", want: "max"},
+		{name: "未知变体不降档", raw: "max", model: "gpt-5.4-custom", want: "max"},
+		{name: "旧版日期快照", raw: "max", model: "openai/gpt-5.4-2026-03-05", want: "xhigh"},
+		{name: "旧版变体", raw: "max", model: "openai/GPT-5.3-CODEX-max", want: "xhigh"},
 		{name: "旧 GPT 模型沿用 xhigh", raw: "max", model: "gpt-5.5", want: "xhigh"},
 	}
 
@@ -41,15 +95,6 @@ func TestNormalizeOpenAIReasoningEffortForGPT56(t *testing.T) {
 			require.Equal(t, tt.want, normalizeOpenAIReasoningEffortForModel(tt.raw, tt.model))
 		})
 	}
-}
-
-func TestOpenAICompatAnthropicReasoningEffortKeepsMaxForGPT6(t *testing.T) {
-	req := &apicompat.AnthropicRequest{OutputConfig: &apicompat.AnthropicOutputConfig{Effort: "max"}}
-	require.Equal(t, "max", openAICompatAnthropicReasoningEffort(req, "gpt-6-sol", "xhigh"))
-	require.Equal(t, "max", openAICompatAnthropicReasoningEffort(req, "gpt-6-luna", "xhigh"))
-	require.Equal(t, "max", openAICompatAnthropicReasoningEffort(req, "gpt-5.6-sol", "xhigh"))
-	require.Equal(t, "xhigh", openAICompatAnthropicReasoningEffort(req, "gpt-5.5", "xhigh"))
-	require.Equal(t, "xhigh", openAICompatAnthropicReasoningEffort(&apicompat.AnthropicRequest{}, "gpt-6-sol", "xhigh"))
 }
 
 func TestNormalizeOpenAICodexCompactReasoningEffortDowngradesMax(t *testing.T) {
@@ -97,7 +142,7 @@ func TestNormalizeOpenAICodexCompactReasoningEffortForAccountScopesCompatibility
 		{
 			name:    "Grok OAuth compact 保留",
 			path:    "/openai/v1/responses/compact",
-			account: &Account{Platform: "grok", Type: AccountTypeOAuth},
+			account: &Account{Platform: PlatformGrok, Type: AccountTypeOAuth},
 			want:    "max",
 		},
 	}

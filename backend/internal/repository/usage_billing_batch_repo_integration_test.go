@@ -57,7 +57,7 @@ func newBatchBillingFixture(t *testing.T, client *dbent.Client, balance float64)
 		Type:  service.AccountTypeAPIKey,
 		Extra: map[string]any{"quota_weekly_limit": 3.0},
 	})
-	subscription := mustCreateSubscription(t, client, &service.UserSubscription{UserID: user.ID, GroupID: group.ID})
+	subscription := mustCreateSubscription(t, client, &service.UserSubscription{UserID: user.ID, GroupID: &group.ID})
 	return batchBillingFixture{
 		userID: user.ID, keyA: keyA.ID, keyB: keyB.ID,
 		accountP: accountP.ID, accountQ: accountQ.ID, subscriptionID: subscription.ID,

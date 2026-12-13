@@ -193,6 +193,22 @@ func (m *opsRepoMock) GetLatestDailyBucketDate(ctx context.Context) (time.Time, 
 	return time.Time{}, false, nil
 }
 
+func (m *opsRepoMock) GetLatestRetryAttemptForError(_ context.Context, _ int64) (*OpsRetryAttempt, error) {
+	return nil, nil
+}
+
+func (m *opsRepoMock) InsertRetryAttempt(_ context.Context, _ *OpsInsertRetryAttemptInput) (int64, error) {
+	return 0, nil
+}
+
+func (m *opsRepoMock) UpdateRetryAttempt(_ context.Context, _ *OpsUpdateRetryAttemptInput) error {
+	return nil
+}
+
+func (m *opsRepoMock) ListRetryAttemptsByErrorID(_ context.Context, _ int64, _ int) ([]*OpsRetryAttempt, error) {
+	return nil, nil
+}
+
 var _ OpsRepository = (*opsRepoMock)(nil)
 
 func (m *opsRepoMock) CreateUserRequestMonitor(_ context.Context, _ *OpsCreateUserRequestMonitorRecord) (*OpsUserRequestMonitor, error) {

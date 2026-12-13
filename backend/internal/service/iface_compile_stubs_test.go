@@ -10,10 +10,6 @@ import (
 // Compile-only interface fillers for test stubs that predate methods added
 // during the 0.2.17 merge. Behavior tests that need real side effects should
 // replace the specific method instead of relying on these no-ops.
-func (*contentModerationTestUserRepo) AdjustBalance(context.Context, int64, float64) (BalanceChange, error) {
-	return BalanceChange{}, nil
-}
-
 func (*paymentFulfillmentAffiliateRepoStub) BindInviterWithSignupBonus(context.Context, AffiliateSignupBonusRequest) (*AffiliateSignupBonusResult, error) {
 	return nil, nil
 }
@@ -22,8 +18,6 @@ func (*paymentFulfillmentAffiliateRepoStub) BindInviterWithSignupBonus(context.C
 func (*availableGroupModelGroupRepo) DeleteCascadeIfEmpty(context.Context, int64) ([]int64, error) {
 	return nil, nil
 }
-
-func (groupRepoNoop) DeleteCascadeIfEmpty(context.Context, int64) ([]int64, error) { return nil, nil }
 
 func (*groupRepoStubForFallbackCycle) DeleteCascadeIfEmpty(context.Context, int64) ([]int64, error) {
 	return nil, nil
@@ -49,10 +43,6 @@ func (*stubGroupRepoForAvailable) DeleteCascadeIfEmpty(context.Context, int64) (
 	return nil, nil
 }
 
-func (*subscriptionGroupRepoStub) DeleteCascadeIfEmpty(context.Context, int64) ([]int64, error) {
-	return nil, nil
-}
-
 func (*apiKeyCacheStub) DeleteCreateAttemptCount(context.Context, int64) error { return nil }
 
 func (*authCacheStub) DeleteCreateAttemptCount(context.Context, int64) error { return nil }
@@ -61,15 +51,7 @@ func (*createLimitCacheStub) DeleteCreateAttemptCount(context.Context, int64) er
 
 func (*quotaStateCacheStub) DeleteCreateAttemptCount(context.Context, int64) error { return nil }
 
-func (*opsRepoMock) GetLatestRetryAttemptForError(context.Context, int64) (*OpsRetryAttempt, error) {
-	return nil, nil
-}
-
 func (*resetTokenCacheStub) IncrNotifyVerifyCodeAttempts(context.Context, string) (int, error) {
-	return 0, nil
-}
-
-func (*authInvalidationCacheStub) IncrementCreateCount(context.Context, int64, time.Duration) (int64, error) {
 	return 0, nil
 }
 
@@ -183,48 +165,6 @@ func (*updateExtraSpyRepo) ResetQuotaUsed(context.Context, int64) error { return
 
 func (*affiliateSignupBonusRepoStub) WithdrawQuota(context.Context, int64, float64, string) (*AffiliateWithdrawResult, error) {
 	return nil, nil
-}
-
-func (*adminUpdateUserSubRepoStub) GetByIDForUpdate(ctx context.Context, id int64) (*UserSubscription, error) {
-	panic("test stub")
-}
-
-func (*adminUpdateUserSubRepoStub) GetByIDIncludeDeleted(ctx context.Context, id int64) (*UserSubscription, error) {
-	panic("test stub")
-}
-
-func (*adminUpdateUserSubRepoStub) Restore(ctx context.Context, subscriptionID int64, restoredStatus string) (*UserSubscription, error) {
-	panic("test stub")
-}
-
-func (*adminUpdateUserSubRepoStub) ExistsActiveByUserIDAndGroupID(ctx context.Context, userID, groupID int64) (bool, error) {
-	panic("test stub")
-}
-
-func (*contentModerationTestUserRepo) SetBalance(ctx context.Context, id int64, value float64) (BalanceChange, error) {
-	panic("test stub")
-}
-
-func (*contentModerationTestUserRepo) ExistsByEmailAlias(ctx context.Context, email string) (bool, error) {
-	panic("test stub")
-}
-
-func (*contentModerationTestUserRepo) CreateWithEmailAliasGuard(context.Context, *User) error {
-	return nil
-}
-
-
-
-func (*opsRepoMock) InsertRetryAttempt(ctx context.Context, input *OpsInsertRetryAttemptInput) (int64, error) {
-	panic("test stub")
-}
-
-func (*opsRepoMock) UpdateRetryAttempt(ctx context.Context, input *OpsUpdateRetryAttemptInput) error {
-	panic("test stub")
-}
-
-func (*opsRepoMock) ListRetryAttemptsByErrorID(ctx context.Context, sourceErrorID int64, limit int) ([]*OpsRetryAttempt, error) {
-	panic("test stub")
 }
 
 func (*paymentFulfillmentAffiliateRepoStub) RecordInviteLog(ctx context.Context, entry AffiliateInviteLogEntry) error {
