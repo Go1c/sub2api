@@ -39,6 +39,15 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		return nil, wrapOpenAIWSFallback("invalid_state", errors.New("service or account is nil"))
 	}
 	responseModelObserver := &upstreamResponseModelObserver{}
+	applyUpstreamToolAuditSeedFromContext(c, responseModelObserver)
+	if responseModelObserver.toolAudit == nil {
+		attachUpstreamToolAudit(responseModelObserver, buildUpstreamToolAuditMeta(c, account, originalModel, "openai_ws_v2"), nil)
+	} else {
+		responseModelObserver.toolAudit.meta.Protocol = "openai_ws_v2"
+		if responseModelObserver.toolAudit.meta.Model == "" {
+			responseModelObserver.toolAudit.meta.Model = strings.TrimSpace(originalModel)
+		}
+	}
 
 	wsURL, err := s.buildOpenAIResponsesWSURL(account)
 	if err != nil {

@@ -477,6 +477,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		return nil, errors.New("client websocket writer is nil")
 	}
 	responseModelObserver := &upstreamResponseModelObserver{}
+	attachUpstreamToolAudit(responseModelObserver, buildUpstreamToolAuditMeta(c, account, gjson.GetBytes(payload, "model").String(), "openai_ws_http_bridge"), payload)
 
 	body, err := prepareOpenAIWSHTTPBridgeBody(account, payload)
 	if err != nil {

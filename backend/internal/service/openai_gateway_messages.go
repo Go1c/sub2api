@@ -44,6 +44,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	}
 	rememberOpenCodeInboundBody(c, body)
 	beginUpstreamResponseModelObservation(c)
+	attachUpstreamToolAuditToContext(c, account, gjson.GetBytes(body, "model").String(), "openai_messages", body)
 	ClearActualOpenAIUpstreamEndpoint(c)
 	// Web Search 模拟：Chat Completions 转换会丢掉 web_search 工具，纯 web_search
 	// 请求在此直接调用搜索 API 构造 Anthropic 响应，不访问上游。

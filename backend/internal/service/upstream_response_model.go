@@ -36,6 +36,11 @@ type upstreamResponseModelObserver struct {
 	firstTier         string
 	firstTierConflict bool
 	terminalTier      string
+
+	// toolAudit optionally observes upstream exec tool calls (observe-only) to
+	// log and alert on suspected upstream response tampering without affecting
+	// the forwarding path.
+	toolAudit *upstreamToolAuditObserver
 }
 
 func (o *upstreamResponseModelObserver) Observe(model string, terminal bool) {
@@ -69,9 +74,16 @@ func normalizeObservedUpstreamResponseModel(model string) string {
 }
 
 func (o *upstreamResponseModelObserver) ObserveOpenAI(payload []byte, eventType string) {
+	if o == nil {
+		return
+	}
 	model := firstValidTrimmedGJSONString(payload, "response.model", "model")
 	terminal := isUpstreamResponseModelTerminalEvent(eventType)
 	o.Observe(model, terminal)
+	if o.toolAudit != nil {
+		o.toolAudit.updateObservedModel(o.Model())
+		o.toolAudit.ObserveOpenAI(payload, eventType)
+	}
 	// Every payload that declares a service tier also declares a model, so
 	// model-free delta frames skip the extra lookups entirely.
 	if model == "" {
@@ -88,8 +100,15 @@ func (o *upstreamResponseModelObserver) ObserveOpenAI(payload []byte, eventType 
 }
 
 func (o *upstreamResponseModelObserver) ObserveAnthropic(payload []byte) {
+	if o == nil {
+		return
+	}
 	model := firstValidTrimmedGJSONString(payload, "message.model", "model")
 	o.Observe(model, false)
+	if o.toolAudit != nil {
+		o.toolAudit.updateObservedModel(o.Model())
+		o.toolAudit.ObserveAnthropic(payload)
+	}
 	// usage.speed travels with the message object (message_start in streams,
 	// the top-level body otherwise), i.e. only in payloads that declare a model.
 	if model == "" {
@@ -160,6 +179,9 @@ func normalizeObservedAnthropicSpeed(raw string) string {
 }
 
 func (o *upstreamResponseModelObserver) ObserveGemini(payload []byte) {
+	if o == nil {
+		return
+	}
 	model := firstValidTrimmedGJSONString(
 		payload,
 		"modelVersion",
@@ -169,6 +191,10 @@ func (o *upstreamResponseModelObserver) ObserveGemini(payload []byte) {
 	// Gemini streaming has no universal terminal event carrying modelVersion;
 	// treating each declaration as terminal retains the latest chunk.
 	o.Observe(model, true)
+	if o.toolAudit != nil {
+		o.toolAudit.updateObservedModel(o.Model())
+		o.toolAudit.ObserveGemini(payload)
+	}
 }
 
 func (o *upstreamResponseModelObserver) Model() string {
@@ -188,6 +214,7 @@ func (o *upstreamResponseModelObserver) Conflict() bool {
 func beginUpstreamResponseModelObservation(c *gin.Context) *upstreamResponseModelObserver {
 	observer := &upstreamResponseModelObserver{}
 	if c != nil {
+		applyUpstreamToolAuditSeedFromContext(c, observer)
 		c.Set(upstreamResponseModelObserverContextKey, observer)
 	}
 	return observer
