@@ -58,6 +58,7 @@ func (s *GatewayService) ForwardAsResponses(
 		return nil, fmt.Errorf("parse responses request: %w", err)
 	}
 	originalModel := responsesReq.Model
+	attachUpstreamToolAuditToContext(c, account, originalModel, "anthropic_responses_compat", body)
 	clientStream := responsesReq.Stream
 
 	// 2. Model mapping

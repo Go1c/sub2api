@@ -40,6 +40,7 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 		return nil, fmt.Errorf("missing model")
 	}
 	originalModel := claudeReq.Model
+	attachUpstreamToolAuditToContext(c, account, originalModel, "antigravity_upstream", body)
 
 	// 构建上游请求 URL
 	upstreamURL := baseURL + "/v1/messages"

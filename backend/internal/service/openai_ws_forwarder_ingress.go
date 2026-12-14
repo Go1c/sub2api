@@ -1128,6 +1128,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	var rejectedFieldRetryState *openAIResponsesRejectedFieldRetryState
 	sendAndRelay := func(turn int, lease *openAIWSConnLease, payload []byte, payloadBytes int, originalModel string, imageBillingModel string, imageSizeTier string, imageInputSize string, requestedReasoningEffort *string, allowPrevResponseRecovery bool) (*OpenAIForwardResult, error) {
 		responseModelObserver := &upstreamResponseModelObserver{}
+		attachUpstreamToolAudit(responseModelObserver, buildUpstreamToolAuditMeta(c, account, originalModel, "openai_ws_ingress"), payload)
 		if lease == nil {
 			return nil, errors.New("upstream websocket lease is nil")
 		}

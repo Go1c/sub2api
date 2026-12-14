@@ -548,6 +548,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 	}
 
 	originalModel := req.Model
+	attachUpstreamToolAuditToContext(c, account, originalModel, "gemini_compat", body)
 	mappedModel := req.Model
 	if account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
 		mappedModel = account.GetMappedModel(req.Model)
@@ -1104,6 +1105,7 @@ func isGeminiSignatureRelatedError(respBody []byte) bool {
 
 func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.Context, account *Account, originalModel string, action string, stream bool, body []byte) (*ForwardResult, error) {
 	beginUpstreamResponseModelObservation(c)
+	attachUpstreamToolAuditToContext(c, account, originalModel, "gemini_native", body)
 	beginGeminiImageOutputObservation(c)
 	startTime := time.Now()
 
