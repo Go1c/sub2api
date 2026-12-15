@@ -1,7 +1,10 @@
 package service
 
 import (
+	"fmt"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestOpenAIImageOutputCounter_TextOnlyMessage(t *testing.T) {
@@ -251,4 +254,84 @@ func TestOpenAIImageOutputCounter_AddJSONResponse_Exported(t *testing.T) {
 			t.Logf("  count=%d", count)
 		})
 	}
+}
+
+func TestOpenAIImageOutputCounter_ImagesJSONReadsRootSizeAndDecodedB64Dimensions(t *testing.T) {
+	png1K := encodeOpenAIImageTestPNG(t, 1024, 1024)
+	png2K := encodeOpenAIImageTestPNG(t, 2048, 2048)
+	png2KLandscape := encodeOpenAIImageTestPNG(t, 2048, 1152)
+	png4K := encodeOpenAIImageTestPNG(t, 3840, 2160)
+
+	t.Run("decodes b64_json dimensions when no size field exists", func(t *testing.T) {
+		body := []byte(fmt.Sprintf(`{"created":1710000000,"data":[{"b64_json":%q}]}`, png2K))
+		require.Equal(t, 1, countOpenAIResponseImageOutputsFromJSONBytes(body))
+		require.Equal(t, []string{"2048x2048"}, collectOpenAIResponseImageOutputSizesFromJSONBytes(body))
+	})
+
+	t.Run("reads root size for URL-only images response", func(t *testing.T) {
+		body := []byte(`{"created":1710000000,"size":"1536x1024","data":[{"url":"https://example.com/a.png"}]}`)
+		require.Equal(t, 1, countOpenAIResponseImageOutputsFromJSONBytes(body))
+		require.Equal(t, []string{"1536x1024"}, collectOpenAIResponseImageOutputSizesFromJSONBytes(body))
+	})
+
+	t.Run("decodes data URL dimensions when size is absent", func(t *testing.T) {
+		body := []byte(fmt.Sprintf(`{"created":1710000000,"data":[{"url":"data:image/png;base64,%s"}]}`, png2KLandscape))
+		require.Equal(t, 1, countOpenAIResponseImageOutputsFromJSONBytes(body))
+		require.Equal(t, []string{"2048x1152"}, collectOpenAIResponseImageOutputSizesFromJSONBytes(body))
+	})
+
+	t.Run("decoded b64_json overrides smaller root size and auto item size", func(t *testing.T) {
+		body := []byte(fmt.Sprintf(`{"created":1710000000,"size":"1024x1024","data":[{"b64_json":%q,"size":"auto"}]}`, png4K))
+		require.Equal(t, 1, countOpenAIResponseImageOutputsFromJSONBytes(body))
+		require.Equal(t, []string{"3840x2160"}, collectOpenAIResponseImageOutputSizesFromJSONBytes(body))
+	})
+
+	t.Run("classifiable root size beats auto item size on URL response", func(t *testing.T) {
+		body := []byte(`{"created":1710000000,"size":"1536x1024","data":[{"url":"https://example.com/a.png","size":"auto"}]}`)
+		require.Equal(t, 1, countOpenAIResponseImageOutputsFromJSONBytes(body))
+		require.Equal(t, []string{"1536x1024"}, collectOpenAIResponseImageOutputSizesFromJSONBytes(body))
+	})
+
+	t.Run("decodes mixed multi-image data array dimensions", func(t *testing.T) {
+		body := []byte(fmt.Sprintf(`{"created":1710000000,"data":[{"b64_json":%q},{"b64_json":%q}]}`, png1K, png4K))
+		require.Equal(t, 2, countOpenAIResponseImageOutputsFromJSONBytes(body))
+		require.Equal(t, []string{"1024x1024", "3840x2160"}, collectOpenAIResponseImageOutputSizesFromJSONBytes(body))
+	})
+}
+
+func TestOpenAIImageOutputCounter_SSEHandlesImageEditCompletedAndDecodedB64(t *testing.T) {
+	png2K := encodeOpenAIImageTestPNG(t, 2048, 2048)
+	png2KLandscape := encodeOpenAIImageTestPNG(t, 2048, 1152)
+	png1536 := encodeOpenAIImageTestPNG(t, 1536, 1024)
+
+	t.Run("counts image_edit.completed and ignores image_edit.partial_image", func(t *testing.T) {
+		sse := fmt.Sprintf(
+			"data: {\"type\":\"image_edit.partial_image\",\"b64_json\":%q,\"partial_image_index\":0}\n\n"+
+				"data: {\"type\":\"image_edit.completed\",\"b64_json\":%q}\n\n"+
+				"data: [DONE]\n\n",
+			png1536,
+			png2K,
+		)
+		require.Equal(t, 1, countOpenAIImageOutputsFromSSEBody(sse))
+		require.Equal(t, []string{"2048x2048"}, collectOpenAIImageOutputSizesFromSSEBody(sse))
+	})
+
+	t.Run("decodes b64_json over auto size on image_generation.completed", func(t *testing.T) {
+		sse := fmt.Sprintf(
+			"data: {\"type\":\"image_generation.completed\",\"size\":\"auto\",\"b64_json\":%q,\"revised_prompt\":\"diagram showing partial_image pipeline\"}\n\n",
+			png1536,
+		)
+		require.Equal(t, 1, countOpenAIImageOutputsFromSSEBody(sse))
+		require.Equal(t, []string{"1536x1024"}, collectOpenAIImageOutputSizesFromSSEBody(sse))
+	})
+
+	t.Run("upgrades deduplicated auto size when later event carries decodable image", func(t *testing.T) {
+		sse := fmt.Sprintf(
+			"data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"ig_upgrade\",\"type\":\"image_generation_call\",\"result\":\"final-placeholder\",\"size\":\"auto\"}}\n\n"+
+				"data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"id\":\"ig_upgrade\",\"type\":\"image_generation_call\",\"result\":%q,\"size\":\"auto\"}]}}\n\n",
+			png2KLandscape,
+		)
+		require.Equal(t, 1, countOpenAIImageOutputsFromSSEBody(sse))
+		require.Equal(t, []string{"2048x1152"}, collectOpenAIImageOutputSizesFromSSEBody(sse))
+	})
 }

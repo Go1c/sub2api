@@ -112,7 +112,41 @@ func ResolveImageBillingSize(inputSize string, outputSizes []string) ImageBillin
 	}
 }
 
-func ApplyOpenAIImageBillingResolution(result *OpenAIForwardResult) {
+// ExtractModelMinimumImageBillingTier extracts the minimum image billing tier
+// declared by a model name suffix (for example, "-2k" -> "2K", "-4k" -> "4K").
+// When multiple model candidates are provided, the highest declared tier wins
+// so tier-locked model aliases cannot be billed below their declared tier even
+// if a client passes a smaller requested size (such as "1024x1024").
+func ExtractModelMinimumImageBillingTier(models ...string) string {
+	bestTier := ""
+	for _, model := range models {
+		lower := strings.ToLower(strings.TrimSpace(model))
+		if lower == "" {
+			continue
+		}
+		var tier string
+		switch {
+		case strings.HasSuffix(lower, "-4k"), strings.HasSuffix(lower, "_4k"):
+			tier = ImageBillingSize4K
+		case strings.HasSuffix(lower, "-2k"), strings.HasSuffix(lower, "_2k"):
+			tier = ImageBillingSize2K
+		}
+		if imageTierRank(tier) > imageTierRank(bestTier) {
+			bestTier = tier
+		}
+	}
+	return bestTier
+}
+
+func applyMinimumImageBillingTier(resolved ImageBillingSizeResolution, minTier string) ImageBillingSizeResolution {
+	if imageTierRank(minTier) <= imageTierRank(resolved.BillingSize) {
+		return resolved
+	}
+	resolved.BillingSize = minTier
+	return resolved
+}
+
+func ApplyOpenAIImageBillingResolution(result *OpenAIForwardResult, extraModels ...string) {
 	if result == nil || result.ImageCount <= 0 {
 		return
 	}
@@ -125,6 +159,10 @@ func ApplyOpenAIImageBillingResolution(result *OpenAIForwardResult) {
 		outputSizes = []string{result.ImageOutputSize}
 	}
 	resolved := ResolveImageBillingSize(inputSize, outputSizes)
+	modelCandidates := make([]string, 0, 3+len(extraModels))
+	modelCandidates = append(modelCandidates, result.Model, result.BillingModel, result.UpstreamModel)
+	modelCandidates = append(modelCandidates, extraModels...)
+	resolved = applyMinimumImageBillingTier(resolved, ExtractModelMinimumImageBillingTier(modelCandidates...))
 	applyImageBillingResolution(
 		&result.ImageSize,
 		&result.ImageInputSize,
@@ -135,7 +173,7 @@ func ApplyOpenAIImageBillingResolution(result *OpenAIForwardResult) {
 	)
 }
 
-func ApplyForwardImageBillingResolution(result *ForwardResult) {
+func ApplyForwardImageBillingResolution(result *ForwardResult, extraModels ...string) {
 	if result == nil || result.ImageCount <= 0 {
 		return
 	}
@@ -148,6 +186,10 @@ func ApplyForwardImageBillingResolution(result *ForwardResult) {
 		outputSizes = []string{result.ImageOutputSize}
 	}
 	resolved := ResolveImageBillingSize(inputSize, outputSizes)
+	modelCandidates := make([]string, 0, 2+len(extraModels))
+	modelCandidates = append(modelCandidates, result.Model, result.UpstreamModel)
+	modelCandidates = append(modelCandidates, extraModels...)
+	resolved = applyMinimumImageBillingTier(resolved, ExtractModelMinimumImageBillingTier(modelCandidates...))
 	applyImageBillingResolution(
 		&result.ImageSize,
 		&result.ImageInputSize,

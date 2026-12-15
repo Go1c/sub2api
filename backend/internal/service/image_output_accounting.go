@@ -57,9 +57,11 @@ func (c *openAIImageOutputCounter) AddJSONResponse(body []byte) {
 	if c == nil || len(body) == 0 || !gjson.ValidBytes(body) {
 		return
 	}
-	c.addDataArray(gjson.GetBytes(body, "data"))
-	c.addOutputArray(gjson.GetBytes(body, "output"))
-	c.addOutputArray(gjson.GetBytes(body, "response.output"))
+	root := gjson.ParseBytes(body)
+	rootSize := strings.TrimSpace(root.Get("size").String())
+	c.addDataArray(root.Get("data"), rootSize)
+	c.addOutputArray(root.Get("output"))
+	c.addOutputArray(root.Get("response.output"))
 }
 
 func (c *openAIImageOutputCounter) AddSSEData(data []byte) {
@@ -67,23 +69,24 @@ func (c *openAIImageOutputCounter) AddSSEData(data []byte) {
 		return
 	}
 	root := gjson.ParseBytes(data)
-	c.addDataArray(root.Get("data"))
+	rootSize := strings.TrimSpace(root.Get("size").String())
+	c.addDataArray(root.Get("data"), rootSize)
 	eventType := strings.TrimSpace(root.Get("type").String())
 	switch eventType {
 	case "response.output_item.done":
-		c.addImageOutputItem(root.Get("item"))
+		c.addImageOutputItem(root.Get("item"), rootSize)
 	case "response.completed", "response.done":
 		c.addOutputArray(root.Get("response.output"))
-	case "image_generation.completed":
+	case "image_generation.completed", "image_edit.completed":
 		if item := root.Get("item"); item.Exists() {
-			c.addImageOutputItem(item)
+			c.addImageOutputItem(item, rootSize)
 			return
 		}
 		if output := root.Get("output"); output.Exists() {
-			c.addImageOutputItem(output)
+			c.addImageOutputItem(output, rootSize)
 			return
 		}
-		c.addImageOutputItem(root)
+		c.addImageOutputItem(root, "")
 	}
 }
 
@@ -94,7 +97,7 @@ func (c *openAIImageOutputCounter) AddSSEBody(body string) {
 	forEachOpenAISSEDataPayload(body, c.AddSSEData)
 }
 
-func (c *openAIImageOutputCounter) addDataArray(data gjson.Result) {
+func (c *openAIImageOutputCounter) addDataArray(data gjson.Result, fallbackSize string) {
 	if !data.IsArray() {
 		return
 	}
@@ -105,20 +108,24 @@ func (c *openAIImageOutputCounter) addDataArray(data gjson.Result) {
 		if !item.IsObject() {
 			continue
 		}
-		hasImageOutput := strings.TrimSpace(item.Get("url").String()) != "" ||
-			strings.TrimSpace(item.Get("b64_json").String()) != ""
-		if !hasImageOutput {
+		b64 := strings.TrimSpace(item.Get("b64_json").String())
+		rawURL := strings.TrimSpace(item.Get("url").String())
+		if b64 == "" && rawURL == "" {
 			continue
 		}
 		imageCount++
-		if size := strings.TrimSpace(item.Get("size").String()); size != "" {
+		encodedPayload := b64
+		if encodedPayload == "" {
+			encodedPayload = rawURL
+		}
+		if size := resolveOpenAIImageOutputSize(encodedPayload, item.Get("size").String(), fallbackSize); size != "" {
 			sizes = append(sizes, size)
 		}
 	}
 	if imageCount > c.maxDataCount {
 		c.maxDataCount = imageCount
 	}
-	if len(sizes) > 0 {
+	if len(sizes) > 0 && len(sizes) >= len(c.dataSizes) {
 		c.dataSizes = sizes
 	}
 }
@@ -128,20 +135,20 @@ func (c *openAIImageOutputCounter) addOutputArray(output gjson.Result) {
 		return
 	}
 	output.ForEach(func(_, item gjson.Result) bool {
-		c.addImageOutputItem(item)
+		c.addImageOutputItem(item, "")
 		return true
 	})
 }
 
-func (c *openAIImageOutputCounter) addImageOutputItem(item gjson.Result) {
+func (c *openAIImageOutputCounter) addImageOutputItem(item gjson.Result, fallbackSize string) {
 	if !item.Exists() || !item.IsObject() {
 		return
 	}
 	itemType := strings.TrimSpace(item.Get("type").String())
-	if itemType != "" && itemType != "image_generation_call" && itemType != "image_generation.completed" {
+	if itemType != "" && itemType != "image_generation_call" && itemType != "image_generation.completed" && itemType != "image_edit.completed" {
 		return
 	}
-	if strings.Contains(strings.ToLower(item.Raw), "partial_image") {
+	if isOpenAIImagePartialItem(item, itemType) {
 		return
 	}
 	result := strings.TrimSpace(item.Get("result").String())
@@ -164,9 +171,9 @@ func (c *openAIImageOutputCounter) addImageOutputItem(item gjson.Result) {
 	if key == "" {
 		return
 	}
-	size := strings.TrimSpace(item.Get("size").String())
+	size := resolveOpenAIImageOutputSize(result, item.Get("size").String(), fallbackSize)
 	if _, exists := c.seen[key]; exists {
-		if size != "" && strings.TrimSpace(c.seenSizes[key]) == "" {
+		if shouldReplaceOpenAIImageOutputSize(c.seenSizes[key], size) {
 			c.seenSizes[key] = size
 		}
 		return
@@ -177,6 +184,50 @@ func (c *openAIImageOutputCounter) addImageOutputItem(item gjson.Result) {
 		c.seenSizes[key] = size
 	}
 	c.count++
+}
+
+func isOpenAIImagePartialItem(item gjson.Result, itemType string) bool {
+	if strings.Contains(strings.ToLower(itemType), "partial_image") {
+		return true
+	}
+	return item.Get("partial_image_b64").Exists() ||
+		item.Get("partial_image_index").Exists() ||
+		item.Get("partial_image").Exists() ||
+		item.Get("partial_image_url").Exists()
+}
+
+func resolveOpenAIImageOutputSize(encodedPayload string, declaredSize string, fallbackSize string) string {
+	// Decoded image header dimensions from actual bytes are authoritative over
+	// declared metadata (e.g. "auto", omitted size, or mismatched upstream labels).
+	if actual := detectOpenAIImageResultSize(encodedPayload); actual != "" {
+		return actual
+	}
+	declared := strings.TrimSpace(declaredSize)
+	fallback := strings.TrimSpace(fallbackSize)
+	if declared != "" {
+		if _, ok := ClassifyImageBillingTier(declared); ok || fallback == "" {
+			return declared
+		}
+		if _, ok := ClassifyImageBillingTier(fallback); ok {
+			return fallback
+		}
+		return declared
+	}
+	return fallback
+}
+
+func shouldReplaceOpenAIImageOutputSize(existing string, candidate string) bool {
+	candidate = strings.TrimSpace(candidate)
+	if candidate == "" {
+		return false
+	}
+	existing = strings.TrimSpace(existing)
+	if existing == "" {
+		return true
+	}
+	_, existingOK := ClassifyImageBillingTier(existing)
+	_, candidateOK := ClassifyImageBillingTier(candidate)
+	return !existingOK && candidateOK
 }
 
 func hashOpenAIImageOutputResult(result string) string {

@@ -813,7 +813,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		}
 	}
 	ctx = usagePricingContext(ctx, apiKey, quotaPlatform)
-	ApplyForwardImageBillingResolution(result)
+	ApplyForwardImageBillingResolution(result, input.OriginalModel)
 	logServiceTierBillingDowngrade("service.gateway", account, result.RequestID, ApplyForwardServiceTierBillingResolution(result))
 
 	// 强制缓存计费：将 input_tokens 转为 cache_read_input_tokens

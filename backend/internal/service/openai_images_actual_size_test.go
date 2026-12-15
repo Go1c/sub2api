@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -63,6 +64,187 @@ func TestOpenAIGatewayServiceForwardImages_OAuthStreamingUsesDecodedOutputDimens
 	require.Equal(t, "1672x941", gjson.Get(completed.Data, "size").String())
 	require.Equal(t, "auto", gjson.Get(completed.Data, "quality").String())
 	require.Equal(t, []string{"1672x941"}, run.result.ImageOutputSizes)
+}
+
+func TestOpenAIGatewayServiceForwardImages_APIKeyUsesDecodedOutputDimensionsAndRootSize(t *testing.T) {
+	t.Run("non-streaming b64_json overrides smaller input size when size field is omitted", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		reqBody := []byte(`{"model":"gpt-image-2.6-sunburst","prompt":"draw","size":"1024x1024","response_format":"b64_json"}`)
+		req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(reqBody))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = req
+
+		encoded2K := encodeOpenAIImageTestPNG(t, 2048, 2048)
+		upstreamBody := fmt.Sprintf(`{"created":1710000010,"data":[{"b64_json":%q}]}`, encoded2K)
+		svc := &OpenAIGatewayService{
+			cfg: &config.Config{},
+			httpUpstream: &httpUpstreamRecorder{resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(upstreamBody)),
+			}},
+		}
+		parsed, err := svc.ParseOpenAIImagesRequest(c, reqBody)
+		require.NoError(t, err)
+
+		account := &Account{
+			ID:       35,
+			Name:     "image-apikey",
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"api_key":  "test-api-key",
+				"base_url": "https://image-upstream.example/v1",
+			},
+		}
+		result, err := svc.ForwardImages(context.Background(), c, account, reqBody, parsed, "")
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		require.Equal(t, 1, result.ImageCount)
+		require.Equal(t, []string{"2048x2048"}, result.ImageOutputSizes)
+
+		ApplyOpenAIImageBillingResolution(result)
+		require.Equal(t, ImageBillingSize2K, result.ImageSize)
+		require.Equal(t, "1024x1024", result.ImageInputSize)
+		require.Equal(t, "2048x2048", result.ImageOutputSize)
+		require.Equal(t, ImageSizeSourceOutput, result.ImageSizeSource)
+		require.Equal(t, map[string]int{ImageBillingSize2K: 1}, result.ImageSizeBreakdown)
+	})
+
+	t.Run("non-streaming URL response reads root size field", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		reqBody := []byte(`{"model":"gpt-image-2.6-sunburst","prompt":"draw","size":"1024x1024","response_format":"url"}`)
+		req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(reqBody))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = req
+
+		upstreamBody := `{"created":1710000011,"size":"1536x1024","data":[{"url":"https://cdn.example.com/out.png"}]}`
+		svc := &OpenAIGatewayService{
+			cfg: &config.Config{},
+			httpUpstream: &httpUpstreamRecorder{resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(upstreamBody)),
+			}},
+		}
+		parsed, err := svc.ParseOpenAIImagesRequest(c, reqBody)
+		require.NoError(t, err)
+
+		account := &Account{
+			ID:       36,
+			Name:     "image-apikey-url",
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"api_key":  "test-api-key",
+				"base_url": "https://image-upstream.example/v1",
+			},
+		}
+		result, err := svc.ForwardImages(context.Background(), c, account, reqBody, parsed, "")
+		require.NoError(t, err)
+		require.Equal(t, []string{"1536x1024"}, result.ImageOutputSizes)
+
+		ApplyOpenAIImageBillingResolution(result)
+		require.Equal(t, ImageBillingSize2K, result.ImageSize)
+		require.Equal(t, "1536x1024", result.ImageOutputSize)
+		require.Equal(t, ImageSizeSourceOutput, result.ImageSizeSource)
+	})
+
+	t.Run("2k model alias with 1024x1024 upstream PNG still bills at 2K floor", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		reqBody := []byte(`{"model":"gpt-image-2.6-2k","prompt":"draw","size":"1024x1024"}`)
+		req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(reqBody))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = req
+
+		encoded1K := encodeOpenAIImageTestPNG(t, 1024, 1024)
+		upstreamBody := fmt.Sprintf(`{"created":1710000012,"size":"1024x1024","data":[{"b64_json":%q}]}`, encoded1K)
+		svc := &OpenAIGatewayService{
+			cfg: &config.Config{},
+			httpUpstream: &httpUpstreamRecorder{resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(upstreamBody)),
+			}},
+		}
+		parsed, err := svc.ParseOpenAIImagesRequest(c, reqBody)
+		require.NoError(t, err)
+
+		account := &Account{
+			ID:       124,
+			Name:     "Image2-0.1-2k/4k",
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"api_key":       "test-api-key",
+				"base_url":      "https://image-upstream.example/v1",
+				"model_mapping": map[string]any{"gpt-image-2.6-2k": "gpt-image-2.6-sunburst-t"},
+			},
+		}
+		result, err := svc.ForwardImages(context.Background(), c, account, reqBody, parsed, "")
+		require.NoError(t, err)
+		require.Equal(t, "gpt-image-2.6-2k", result.Model)
+		require.Equal(t, "gpt-image-2.6-sunburst-t", result.UpstreamModel)
+		require.Equal(t, []string{"1024x1024"}, result.ImageOutputSizes)
+
+		ApplyOpenAIImageBillingResolution(result)
+		require.Equal(t, ImageBillingSize2K, result.ImageSize)
+		require.Equal(t, "1024x1024", result.ImageOutputSize)
+		require.Equal(t, ImageSizeSourceOutput, result.ImageSizeSource)
+	})
+
+	t.Run("streaming API key image_edit.completed decodes b64_json dimensions", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		reqBody := []byte(`{"model":"gpt-image-2.6-sunburst","prompt":"edit","size":"1024x1024","stream":true,"image":"https://cdn.example.com/in.png"}`)
+		req := httptest.NewRequest(http.MethodPost, "/v1/images/edits", bytes.NewReader(reqBody))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = req
+
+		encodedEdit := encodeOpenAIImageTestPNG(t, 2048, 1152)
+		sseBody := fmt.Sprintf(
+			"event: image_edit.partial_image\ndata: {\"type\":\"image_edit.partial_image\",\"b64_json\":\"AA==\",\"partial_image_index\":0}\n\n"+
+				"event: image_edit.completed\ndata: {\"type\":\"image_edit.completed\",\"b64_json\":%q}\n\n",
+			encodedEdit,
+		)
+		svc := &OpenAIGatewayService{
+			cfg: &config.Config{},
+			httpUpstream: &httpUpstreamRecorder{resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(sseBody)),
+			}},
+		}
+		parsed, err := svc.ParseOpenAIImagesRequest(c, reqBody)
+		require.NoError(t, err)
+
+		account := &Account{
+			ID:       79,
+			Name:     "image-apikey-stream-edit",
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"api_key":  "test-api-key",
+				"base_url": "https://image-upstream.example/v1",
+			},
+		}
+		result, err := svc.ForwardImages(context.Background(), c, account, reqBody, parsed, "")
+		require.NoError(t, err)
+		require.Equal(t, 1, result.ImageCount)
+		require.Equal(t, []string{"2048x1152"}, result.ImageOutputSizes)
+
+		ApplyOpenAIImageBillingResolution(result)
+		require.Equal(t, ImageBillingSize2K, result.ImageSize)
+		require.Equal(t, "2048x1152", result.ImageOutputSize)
+		require.Equal(t, ImageSizeSourceOutput, result.ImageSizeSource)
+	})
 }
 
 type openAIOAuthImageActualSizeTestRun struct {
