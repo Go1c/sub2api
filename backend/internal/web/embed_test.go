@@ -1091,6 +1091,80 @@ func TestFrontendServer_Middleware(t *testing.T) {
 		assert.Equal(t, http.StatusOK, assetWriter.Code)
 		assert.Equal(t, staticAssetsCacheControl, assetWriter.Header().Get("Cache-Control"))
 	})
+
+	t.Run("serves_seo_static_files_and_docs_directory_index", func(t *testing.T) {
+		server, err := NewFrontendServer(&mockSettingsProvider{
+			settings: map[string]string{"site_name": "LumioAPI"},
+		})
+		require.NoError(t, err)
+
+		router := gin.New()
+		router.Use(server.Middleware())
+
+		t.Run("robots.txt", func(t *testing.T) {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/robots.txt", nil))
+
+			assert.Equal(t, http.StatusOK, w.Code)
+			assert.Contains(t, w.Header().Get("Content-Type"), "text/plain")
+			assert.Contains(t, w.Body.String(), "Sitemap: https://api.lumio.games/sitemap.xml")
+			assert.NotContains(t, w.Body.String(), "<!doctype html>")
+		})
+
+		t.Run("sitemap.xml", func(t *testing.T) {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/sitemap.xml", nil))
+
+			assert.Equal(t, http.StatusOK, w.Code)
+			assert.Contains(t, w.Header().Get("Content-Type"), "xml")
+			assert.Contains(t, w.Body.String(), "<loc>https://api.lumio.games/</loc>")
+			assert.Contains(t, w.Body.String(), "<loc>https://api.lumio.games/docs/</loc>")
+			assert.NotContains(t, w.Body.String(), "<!doctype html>")
+		})
+
+		t.Run("docs_trailing_slash_serves_static_help_center", func(t *testing.T) {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/docs/", nil))
+
+			assert.Equal(t, http.StatusOK, w.Code)
+			assert.Contains(t, w.Header().Get("Content-Type"), "text/html")
+			assert.Contains(t, w.Body.String(), "<title>LumioAPI 帮助文档")
+			assert.Contains(t, w.Body.String(), `<link rel="canonical" href="https://api.lumio.games/docs/">`)
+			assert.NotContains(t, w.Body.String(), "window.__APP_CONFIG__")
+		})
+
+		t.Run("docs_without_slash_redirects_to_trailing_slash", func(t *testing.T) {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/docs", nil))
+
+			assert.Equal(t, http.StatusMovedPermanently, w.Code)
+			assert.Equal(t, "docs/", w.Header().Get("Location"))
+		})
+
+		t.Run("logo_png_and_favicon_ico", func(t *testing.T) {
+			wLogo := httptest.NewRecorder()
+			router.ServeHTTP(wLogo, httptest.NewRequest(http.MethodGet, "/logo.png", nil))
+			assert.Equal(t, http.StatusOK, wLogo.Code)
+			assert.Contains(t, wLogo.Header().Get("Content-Type"), "image/png")
+
+			wFav := httptest.NewRecorder()
+			router.ServeHTTP(wFav, httptest.NewRequest(http.MethodGet, "/favicon.ico", nil))
+			assert.Equal(t, http.StatusOK, wFav.Code)
+			assert.NotContains(t, wFav.Header().Get("Content-Type"), "text/html")
+		})
+
+		t.Run("assets_directory_does_not_expose_listing", func(t *testing.T) {
+			for _, p := range []string{"/assets", "/assets/"} {
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, p, nil))
+
+				assert.Equal(t, http.StatusOK, w.Code)
+				assert.Contains(t, w.Header().Get("Content-Type"), "text/html")
+				assert.NotContains(t, w.Body.String(), "<pre>")
+				assert.Contains(t, w.Body.String(), "window.__APP_CONFIG__")
+			}
+		})
+	})
 }
 
 func TestEmbeddedFrontendBypassesBareVideoAPIRoutes(t *testing.T) {
@@ -1213,6 +1287,26 @@ func TestServeEmbeddedFrontend(t *testing.T) {
 
 		assert.Equal(t, http.StatusOK, w.Code)
 		assert.Contains(t, w.Header().Get("Content-Type"), "image/svg+xml")
+	})
+
+	t.Run("serves_docs_directory_index_and_seo_files", func(t *testing.T) {
+		router := gin.New()
+		router.Use(ServeEmbeddedFrontend())
+
+		wDocs := httptest.NewRecorder()
+		router.ServeHTTP(wDocs, httptest.NewRequest(http.MethodGet, "/docs/", nil))
+		assert.Equal(t, http.StatusOK, wDocs.Code)
+		assert.Contains(t, wDocs.Body.String(), "<title>LumioAPI 帮助文档")
+
+		wRobots := httptest.NewRecorder()
+		router.ServeHTTP(wRobots, httptest.NewRequest(http.MethodGet, "/robots.txt", nil))
+		assert.Equal(t, http.StatusOK, wRobots.Code)
+		assert.Contains(t, wRobots.Header().Get("Content-Type"), "text/plain")
+
+		wSitemap := httptest.NewRecorder()
+		router.ServeHTTP(wSitemap, httptest.NewRequest(http.MethodGet, "/sitemap.xml", nil))
+		assert.Equal(t, http.StatusOK, wSitemap.Code)
+		assert.Contains(t, wSitemap.Header().Get("Content-Type"), "xml")
 	})
 
 	t.Run("serves_index_html_for_root", func(t *testing.T) {

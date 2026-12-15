@@ -122,11 +122,28 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 }
 
 func (s *FrontendServer) fileExists(path string) bool {
-	file, err := s.distFS.Open(path)
+	return hasEmbeddedStaticPath(s.distFS, path)
+}
+
+// hasEmbeddedStaticPath reports whether cleanPath resolves to a static file or a
+// directory containing index.html in distFS. Directories without index.html (such
+// as /assets/) return false so they neither expose directory listings nor redirect.
+func hasEmbeddedStaticPath(distFS fs.FS, cleanPath string) bool {
+	if cleanPath == "" {
+		return false
+	}
+	if strings.HasSuffix(cleanPath, "/") {
+		info, err := fs.Stat(distFS, cleanPath+"index.html")
+		return err == nil && !info.IsDir()
+	}
+	info, err := fs.Stat(distFS, cleanPath)
 	if err != nil {
 		return false
 	}
-	_ = file.Close()
+	if info.IsDir() {
+		idxInfo, idxErr := fs.Stat(distFS, cleanPath+"/index.html")
+		return idxErr == nil && !idxInfo.IsDir()
+	}
 	return true
 }
 
@@ -528,8 +545,7 @@ func ServeEmbeddedFrontend() gin.HandlerFunc {
 			cleanPath = "index.html"
 		}
 
-		if file, err := distFS.Open(cleanPath); err == nil {
-			_ = file.Close()
+		if hasEmbeddedStaticPath(distFS, cleanPath) {
 			// Try local override first
 			if tryServeOverrideFile(c, overrideDir, cleanPath) {
 				return
