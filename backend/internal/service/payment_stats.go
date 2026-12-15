@@ -222,6 +222,17 @@ func (s *PaymentService) writeAuditLog(ctx context.Context, oid int64, action, o
 	}
 }
 
+func (s *PaymentService) writeAuditLogOnce(ctx context.Context, oid int64, action, op string, detail map[string]any) {
+	if s.hasAuditLog(ctx, oid, action) {
+		return
+	}
+	dj, _ := json.Marshal(detail)
+	_, err := s.entClient.PaymentAuditLog.Create().SetOrderID(strconv.FormatInt(oid, 10)).SetAction(action).SetDetail(string(dj)).SetOperator(op).Save(ctx)
+	if err != nil && !dbent.IsConstraintError(err) {
+		slog.Error("audit log failed", "orderID", oid, "action", action, "error", err)
+	}
+}
+
 func (s *PaymentService) GetOrderAuditLogs(ctx context.Context, oid int64) ([]*dbent.PaymentAuditLog, error) {
 	return s.entClient.PaymentAuditLog.Query().Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(oid, 10))).Order(paymentauditlog.ByCreatedAt()).All(ctx)
 }

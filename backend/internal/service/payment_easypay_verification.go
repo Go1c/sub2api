@@ -23,17 +23,8 @@ func isEasyPayFamilyProviderKey(key string) bool {
 // original provider using our persisted order number before any paid/fulfillment
 // mutation. Never query by a transaction identifier supplied in the callback.
 func (s *PaymentService) verifyEasyPaySettlement(ctx context.Context, order *dbent.PaymentOrder, callbackTradeNo string, callbackAmount float64) error {
-	if strings.TrimSpace(callbackTradeNo) == "" {
-		return fmt.Errorf("easypay verification: missing callback trade_no")
-	}
-	if order == nil || strings.TrimSpace(order.OutTradeNo) == "" {
-		return fmt.Errorf("easypay verification: missing original out_trade_no")
-	}
-	if !isValidProviderAmount(order.PayAmount) || !isValidProviderAmount(callbackAmount) {
-		return fmt.Errorf("easypay verification: callback amount mismatch")
-	}
-	if !psHasPinnedProviderInstance(order) {
-		return fmt.Errorf("easypay verification: original provider is not pinned")
+	if err := validateEasyPaySettlementPreconditions(order, callbackTradeNo, callbackAmount); err != nil {
+		return err
 	}
 	prov, err := s.getPinnedOrderProvider(ctx, order)
 	if err != nil || prov == nil || !isEasyPayFamilyProviderKey(prov.ProviderKey()) {
@@ -53,6 +44,43 @@ func (s *PaymentService) verifyEasyPaySettlement(ctx context.Context, order *dbe
 	if err != nil {
 		return fmt.Errorf("easypay verification: upstream query failed")
 	}
+	return validateEasyPaySettlementUpstream(order, providerKey, callbackTradeNo, upstream)
+}
+
+// verifyEasyPaySettlementWithResponse validates an upstream QueryOrderResponse
+// that was already fetched in the same call from the order's pinned provider
+// using order.OutTradeNo, enforcing the same settlement invariants without
+// issuing a redundant second upstream query.
+func (s *PaymentService) verifyEasyPaySettlementWithResponse(order *dbent.PaymentOrder, providerKey, callbackTradeNo string, callbackAmount float64, upstream *payment.QueryOrderResponse) error {
+	if err := validateEasyPaySettlementPreconditions(order, callbackTradeNo, callbackAmount); err != nil {
+		return err
+	}
+	if !isEasyPayFamilyProviderKey(providerKey) {
+		return fmt.Errorf("easypay verification: original provider unavailable")
+	}
+	if _, ok := resolveNotificationPaymentAmount(order, providerKey, callbackAmount); !ok {
+		return fmt.Errorf("easypay verification: callback amount mismatch")
+	}
+	return validateEasyPaySettlementUpstream(order, providerKey, callbackTradeNo, upstream)
+}
+
+func validateEasyPaySettlementPreconditions(order *dbent.PaymentOrder, callbackTradeNo string, callbackAmount float64) error {
+	if strings.TrimSpace(callbackTradeNo) == "" {
+		return fmt.Errorf("easypay verification: missing callback trade_no")
+	}
+	if order == nil || strings.TrimSpace(order.OutTradeNo) == "" {
+		return fmt.Errorf("easypay verification: missing original out_trade_no")
+	}
+	if !isValidProviderAmount(order.PayAmount) || !isValidProviderAmount(callbackAmount) {
+		return fmt.Errorf("easypay verification: callback amount mismatch")
+	}
+	if !psHasPinnedProviderInstance(order) {
+		return fmt.Errorf("easypay verification: original provider is not pinned")
+	}
+	return nil
+}
+
+func validateEasyPaySettlementUpstream(order *dbent.PaymentOrder, providerKey, callbackTradeNo string, upstream *payment.QueryOrderResponse) error {
 	if upstream == nil || upstream.Status != payment.ProviderStatusPaid {
 		return fmt.Errorf("easypay verification: upstream order is not paid")
 	}

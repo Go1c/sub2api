@@ -6,7 +6,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 )
@@ -267,5 +269,108 @@ func TestMapaySignExcludesEmptySignAndSignType(t *testing.T) {
 
 	if got, want := mapaySign(withIgnored, pkey), mapaySign(base, pkey); got != want {
 		t.Fatalf("mapaySign ignored fields mismatch: got %q, want %q", got, want)
+	}
+}
+
+func TestMapayQueryOrderRetriesTransientHTTP522(t *testing.T) {
+	t.Parallel()
+
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := attempts.Add(1)
+		if n < 3 {
+			w.WriteHeader(522)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":1,"msg":"ok","out_trade_no":"order-522","trade_no":"mapay-trade-522","status":1,"money":"5.00"}`))
+	}))
+	defer server.Close()
+
+	provider := newTestMapay(t, server.URL+"/xpay/epay/", nil)
+	provider.queryRetryDelay = func(int) time.Duration { return 0 }
+
+	resp, err := provider.QueryOrder(context.Background(), "order-522")
+	if err != nil {
+		t.Fatalf("QueryOrder returned unexpected error after transient 522: %v", err)
+	}
+	if got := attempts.Load(); got != 3 {
+		t.Fatalf("attempts = %d, want 3", got)
+	}
+	if resp.Status != payment.ProviderStatusPaid {
+		t.Fatalf("Status = %q, want paid", resp.Status)
+	}
+	if resp.TradeNo != "mapay-trade-522" {
+		t.Fatalf("TradeNo = %q, want mapay-trade-522", resp.TradeNo)
+	}
+	if resp.Amount != 5.00 {
+		t.Fatalf("Amount = %v, want 5.00", resp.Amount)
+	}
+}
+
+func TestMapayQueryOrderDoesNotRetryNonRetryableResponses(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{name: "http 400", status: http.StatusBadRequest, body: `bad request`},
+		{name: "application error code", status: http.StatusOK, body: `{"code":-1,"msg":"订单不存在"}`},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var attempts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				attempts.Add(1)
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
+
+			provider := newTestMapay(t, server.URL+"/xpay/epay/", nil)
+			provider.queryRetryDelay = func(int) time.Duration { return 0 }
+
+			if _, err := provider.QueryOrder(context.Background(), "order-non-retryable"); err == nil {
+				t.Fatal("expected QueryOrder to return an error")
+			}
+			if got := attempts.Load(); got != 1 {
+				t.Fatalf("attempts = %d, want 1", got)
+			}
+		})
+	}
+}
+
+func TestMapayQueryOrderStopsRetryingWhenContextCanceled(t *testing.T) {
+	t.Parallel()
+
+	var attempts atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		w.WriteHeader(522)
+	}))
+	defer server.Close()
+
+	provider := newTestMapay(t, server.URL+"/xpay/epay/", nil)
+	provider.queryRetryDelay = func(int) time.Duration {
+		cancel()
+		return time.Second
+	}
+
+	_, err := provider.QueryOrder(ctx, "order-canceled")
+	if err == nil {
+		t.Fatal("expected QueryOrder error on canceled context")
+	}
+	if !strings.Contains(err.Error(), "HTTP 522") {
+		t.Fatalf("error = %v, want HTTP 522 preserved", err)
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("attempts = %d, want 1", got)
 	}
 }
