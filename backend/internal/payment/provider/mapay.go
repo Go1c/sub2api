@@ -20,18 +20,22 @@ import (
 )
 
 const (
-	mapayCodeSuccess     = 1
-	mapayStatusPaid      = 1
-	mapayHTTPTimeout     = 10 * time.Second
-	maxMapayResponseSize = 1 << 20 // 1MB
-	mapayAPIPath         = "/xpay/epay"
+	mapayCodeSuccess         = 1
+	mapayStatusPaid          = 1
+	mapayHTTPTimeout         = 10 * time.Second
+	mapayQueryTotalTimeout   = 18 * time.Second
+	mapayQueryMaxAttempts    = 3
+	mapayQueryRetryBaseDelay = 300 * time.Millisecond
+	maxMapayResponseSize     = 1 << 20 // 1MB
+	mapayAPIPath             = "/xpay/epay"
 )
 
 // Mapay implements payment.Provider for the Mapay EasyPay-compatible platform.
 type Mapay struct {
-	instanceID string
-	config     map[string]string
-	httpClient *http.Client
+	instanceID      string
+	config          map[string]string
+	httpClient      *http.Client
+	queryRetryDelay func(attempt int) time.Duration
 }
 
 // NewMapay creates a new Mapay provider.
@@ -220,7 +224,33 @@ func (m *Mapay) QueryOrder(ctx context.Context, tradeNo string) (*payment.QueryO
 		"key":          m.config["pkey"],
 		"out_trade_no": tradeNo,
 	}
-	body, httpStatus, err := m.postRaw(ctx, m.apiBase()+"/api.php", params)
+	queryCtx, cancel := context.WithTimeout(ctx, mapayQueryTotalTimeout)
+	defer cancel()
+
+	endpoint := m.apiBase() + "/api.php"
+	var (
+		body       []byte
+		httpStatus int
+		err        error
+	)
+	for attempt := 1; attempt <= mapayQueryMaxAttempts; attempt++ {
+		body, httpStatus, err = m.postRaw(queryCtx, endpoint, params)
+		retryable := false
+		if err != nil {
+			retryable = queryCtx.Err() == nil
+		} else if isRetryableMapayQueryStatus(httpStatus) {
+			retryable = true
+		}
+		if !retryable || attempt == mapayQueryMaxAttempts {
+			break
+		}
+		if waitErr := waitMapayRetry(queryCtx, m.retryDelayForAttempt(attempt)); waitErr != nil {
+			if err == nil {
+				return nil, fmt.Errorf("mapay query failed (HTTP %d)", httpStatus)
+			}
+			return nil, fmt.Errorf("mapay query: %w", err)
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("mapay query: %w", err)
 	}
@@ -374,6 +404,31 @@ func (m *Mapay) postRaw(ctx context.Context, endpoint string, params map[string]
 		return nil, resp.StatusCode, err
 	}
 	return body, resp.StatusCode, nil
+}
+
+func isRetryableMapayQueryStatus(httpStatus int) bool {
+	return httpStatus == http.StatusTooManyRequests || httpStatus >= http.StatusInternalServerError
+}
+
+func (m *Mapay) retryDelayForAttempt(attempt int) time.Duration {
+	if m != nil && m.queryRetryDelay != nil {
+		return m.queryRetryDelay(attempt)
+	}
+	return time.Duration(attempt) * mapayQueryRetryBaseDelay
+}
+
+func waitMapayRetry(ctx context.Context, delay time.Duration) error {
+	if delay <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func mapaySign(params map[string]string, pkey string) string {

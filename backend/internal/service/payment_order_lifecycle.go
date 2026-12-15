@@ -206,7 +206,19 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.Paym
 			}
 			notificationTradeNo = upstreamTradeNo
 		}
-		if err := s.HandlePaymentNotification(ctx, &payment.PaymentNotification{TradeNo: notificationTradeNo, OrderID: o.OutTradeNo, Amount: resp.Amount, Status: payment.ProviderStatusSuccess, Metadata: resp.Metadata}, prov.ProviderKey()); err != nil {
+		var verifiedUpstream *payment.QueryOrderResponse
+		if psHasPinnedProviderInstance(o) && queryRef == strings.TrimSpace(o.OutTradeNo) {
+			verifiedUpstream = resp
+		}
+		if err := s.confirmPaymentWithVerifiedUpstream(
+			ctx,
+			o.ID,
+			notificationTradeNo,
+			resp.Amount,
+			prov.ProviderKey(),
+			resp.Metadata,
+			verifiedUpstream,
+		); err != nil {
 			slog.Error("fulfillment failed during checkPaid", "orderID", o.ID, "error", err)
 			// Still return already_paid — order was paid, fulfillment can be retried
 		}
@@ -262,7 +274,7 @@ func paymentOrderQueryReference(order *dbent.PaymentOrder, prov payment.Provider
 	}
 
 	switch payment.GetBasePaymentType(providerKey) {
-	case payment.TypeAlipay, payment.TypeEasyPay, payment.TypeWxpay:
+	case payment.TypeAlipay, payment.TypeEasyPay, payment.TypeMapay, payment.TypeWxpay:
 		return strings.TrimSpace(order.OutTradeNo)
 	default:
 		if tradeNo := strings.TrimSpace(order.PaymentTradeNo); tradeNo != "" {

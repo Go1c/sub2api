@@ -103,6 +103,10 @@ func parseLegacyPaymentOrderID(orderID string, lookupErr error) (int64, bool) {
 }
 
 func (s *PaymentService) confirmPayment(ctx context.Context, oid int64, tradeNo string, paid float64, pk string, metadata map[string]string) error {
+	return s.confirmPaymentWithVerifiedUpstream(ctx, oid, tradeNo, paid, pk, metadata, nil)
+}
+
+func (s *PaymentService) confirmPaymentWithVerifiedUpstream(ctx context.Context, oid int64, tradeNo string, paid float64, pk string, metadata map[string]string, verifiedUpstream *payment.QueryOrderResponse) error {
 	o, err := s.entClient.PaymentOrder.Get(ctx, oid)
 	if err != nil {
 		slog.Error("order not found", "orderID", oid)
@@ -152,11 +156,17 @@ func (s *PaymentService) confirmPayment(ctx context.Context, oid int64, tradeNo 
 		if o.Status == OrderStatusCompleted || psIsRefundStatus(o.Status) {
 			return nil
 		}
-		if err := s.verifyEasyPaySettlement(ctx, o, tradeNo, paid); err != nil {
-			s.writeAuditLog(ctx, o.ID, "PAYMENT_UPSTREAM_VERIFY_FAILED", pk, map[string]any{
-				"reason": err.Error(),
+		var verifyErr error
+		if verifiedUpstream != nil {
+			verifyErr = s.verifyEasyPaySettlementWithResponse(o, instanceProviderKey, tradeNo, paid, verifiedUpstream)
+		} else {
+			verifyErr = s.verifyEasyPaySettlement(ctx, o, tradeNo, paid)
+		}
+		if verifyErr != nil {
+			s.writeAuditLogOnce(ctx, o.ID, "PAYMENT_UPSTREAM_VERIFY_FAILED", pk, map[string]any{
+				"reason": verifyErr.Error(),
 			})
-			return err
+			return verifyErr
 		}
 	}
 	return s.toPaid(ctx, o, tradeNo, confirmedPayAmount, pk)

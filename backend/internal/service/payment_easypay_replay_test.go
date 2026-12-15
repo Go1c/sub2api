@@ -166,3 +166,135 @@ func TestEasyPayNotificationWithoutPinnedProviderFailsClosed(t *testing.T) {
 	}, "fixture-trade", 80)
 	require.ErrorContains(t, err, "not pinned")
 }
+
+func TestMapayReconcileQueriesUpstreamOnceAndUsesOutTradeNo(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		existingTradeNo string
+	}{
+		{name: "without existing payment_trade_no", existingTradeNo: ""},
+		{name: "with existing payment_trade_no still queries out_trade_no", existingTradeNo: "20261215195725891243"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			client := newPaymentConfigServiceTestClient(t)
+			ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
+			order := createPaymentFulfillmentSubscriptionOrder(t, ctx, client, OrderStatusPending, time.Now())
+
+			queries := 0
+			var queriedOutTradeNos []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				queries++
+				require.Equal(t, http.MethodPost, r.Method)
+				require.Equal(t, "/xpay/epay/api.php", r.URL.Path)
+				require.NoError(t, r.ParseForm())
+				queriedOutTradeNos = append(queriedOutTradeNos, r.PostForm.Get("out_trade_no"))
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"code":1,"msg":"ok","out_trade_no":%q,"trade_no":"20261215195725891243","status":1,"money":"80.00"}`, order.OutTradeNo)
+			}))
+			t.Cleanup(server.Close)
+
+			inst, err := client.PaymentProviderInstance.Create().
+				SetProviderKey(payment.TypeMapay).
+				SetName("mapay-instance").
+				SetConfig(encryptWebhookProviderConfig(t, map[string]string{
+					"pid": "fixture-merchant", "pkey": "fixture-only-secret", "apiBase": server.URL + "/xpay/epay/",
+					"notifyUrl": "https://shop.invalid/webhook", "returnUrl": "https://shop.invalid/payment/result",
+				})).
+				SetSupportedTypes("alipay").
+				SetEnabled(true).
+				Save(ctx)
+			require.NoError(t, err)
+
+			instanceID := strconv.FormatInt(inst.ID, 10)
+			order, err = client.PaymentOrder.UpdateOneID(order.ID).
+				SetOrderType(payment.OrderTypeBalance).
+				ClearPlanID().ClearSubscriptionGroupID().ClearSubscriptionDays().
+				SetPaymentType(payment.TypeAlipay).
+				SetPaymentTradeNo(tc.existingTradeNo).
+				SetProviderInstanceID(instanceID).
+				SetProviderKey(payment.TypeMapay).
+				SetProviderSnapshot(map[string]any{
+					"schema_version": 2, "provider_instance_id": instanceID,
+					"provider_key": payment.TypeMapay, "merchant_id": "fixture-merchant",
+				}).Save(ctx)
+			require.NoError(t, err)
+
+			credited := 0.0
+			userRepo := &mockUserRepo{getByIDUser: &User{ID: order.UserID}}
+			userRepo.updateBalanceFn = func(_ context.Context, id int64, amount float64) error {
+				require.Equal(t, order.UserID, id)
+				credited += amount
+				return nil
+			}
+			redeemRepo := &paymentFulfillmentRedeemRepo{}
+			redeem := NewRedeemService(redeemRepo, userRepo, nil, &paymentFulfillmentRedeemCacheStub{}, nil, client, nil, nil)
+			svc := &PaymentService{
+				entClient: client, loadBalancer: newWebhookProviderTestLoadBalancer(client),
+				redeemService: redeem, userRepo: userRepo,
+			}
+
+			got, err := svc.VerifyOrderByOutTradeNo(ctx, order.OutTradeNo, order.UserID)
+			require.NoError(t, err)
+			require.Equal(t, 1, queries, "reconcilePaid must not issue a redundant second upstream query")
+			require.Equal(t, []string{order.OutTradeNo}, queriedOutTradeNos)
+			require.Equal(t, OrderStatusCompleted, got.Status)
+			require.Equal(t, "20261215195725891243", got.PaymentTradeNo)
+			require.InDelta(t, order.Amount, credited, 1e-8)
+		})
+	}
+}
+
+func TestEasyPayVerifyFailureAuditLogIsIdempotentAcrossRetries(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
+	order := createPaymentFulfillmentSubscriptionOrder(t, ctx, client, OrderStatusPending, time.Now())
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(server.Close)
+
+	inst, err := client.PaymentProviderInstance.Create().
+		SetProviderKey(payment.TypeEasyPay).
+		SetName("easypay-instance").
+		SetConfig(encryptWebhookProviderConfig(t, map[string]string{
+			"pid": "fixture-merchant", "pkey": "fixture-only-secret", "apiBase": server.URL,
+			"notifyUrl": "https://shop.invalid/webhook", "returnUrl": "https://shop.invalid/payment/result",
+		})).
+		SetSupportedTypes("alipay").
+		SetEnabled(true).
+		Save(ctx)
+	require.NoError(t, err)
+
+	instanceID := strconv.FormatInt(inst.ID, 10)
+	order, err = client.PaymentOrder.UpdateOneID(order.ID).
+		SetOrderType(payment.OrderTypeBalance).
+		ClearPlanID().ClearSubscriptionGroupID().ClearSubscriptionDays().
+		SetPaymentType(payment.TypeAlipay).
+		SetPaymentTradeNo("").
+		SetProviderInstanceID(instanceID).
+		SetProviderKey(payment.TypeEasyPay).
+		SetProviderSnapshot(map[string]any{
+			"schema_version": 2, "provider_instance_id": instanceID,
+			"provider_key": payment.TypeEasyPay, "merchant_id": "fixture-merchant",
+		}).Save(ctx)
+	require.NoError(t, err)
+
+	svc := &PaymentService{
+		entClient:    client,
+		loadBalancer: newWebhookProviderTestLoadBalancer(client),
+	}
+	notification := &payment.PaymentNotification{
+		TradeNo: "gateway-trade", OrderID: order.OutTradeNo, Amount: order.PayAmount,
+		Status: payment.ProviderStatusSuccess, Metadata: map[string]string{"pid": "fixture-merchant"},
+	}
+
+	require.ErrorContains(t, svc.HandlePaymentNotification(ctx, notification, payment.TypeEasyPay), "query failed")
+	require.ErrorContains(t, svc.HandlePaymentNotification(ctx, notification, payment.TypeEasyPay), "query failed")
+
+	count, err := client.PaymentAuditLog.Query().Where(paymentauditlog.ActionEQ("PAYMENT_UPSTREAM_VERIFY_FAILED")).Count(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+}
