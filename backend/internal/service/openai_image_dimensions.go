@@ -17,7 +17,7 @@ const maxOpenAIImageDimensionProbeBytes int64 = 1 << 20
 
 func detectOpenAIImageResultSize(encoded string) string {
 	payload := strings.TrimSpace(encoded)
-	if strings.HasPrefix(strings.ToLower(payload), "data:") {
+	if len(payload) >= 5 && strings.EqualFold(payload[:5], "data:") {
 		comma := strings.IndexByte(payload, ',')
 		if comma < 0 || comma+1 >= len(payload) {
 			return ""
@@ -25,6 +25,10 @@ func detectOpenAIImageResultSize(encoded string) string {
 		payload = strings.TrimSpace(payload[comma+1:])
 	}
 	if payload == "" {
+		return ""
+	}
+	if (len(payload) >= 7 && strings.EqualFold(payload[:7], "http://")) ||
+		(len(payload) >= 8 && strings.EqualFold(payload[:8], "https://")) {
 		return ""
 	}
 
