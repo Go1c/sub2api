@@ -70,6 +70,7 @@ metadata:
 | [`features/umami-public-tracking.md`](features/umami-public-tracking.md) | 前台 Umami：SPA nonce inline 条件插入官方 defer 脚本、直开 /admin 不加载、docs 静态页直接埋、CSP script-src 放行 data.lumio.games |
 | [`features/bestcodex-first-party-telemetry.md`](features/bestcodex-first-party-telemetry.md) | BestCodex 第一方遥测：公开 ingest、管理 stats、注册/登录权威事件、first/last touch 衔接；权威计数以事件表为准 |
 | [`features/upstream-request-compression.md`](features/upstream-request-compression.md) | 账号级上游请求体 `zstd`/`gzip` 压缩（128KiB 窗口 + 自动明文降级与 30m 冷却）及 OpenAI `text_only`/`image_only` 生图调度接入 |
+| [`features/upstream-credit-exhausted-no-passthrough.md`](features/upstream-credit-exhausted-no-passthrough.md) | 屏蔽上游账号余额耗尽透传：OpenAI API Key 全链路（HTTP 429/400/402、SSE/透传、兼容/Raw Chat、WS）停调并换号/脱敏，Anthropic 400 `credit balance` 池模式兜底 |
 | [`features/_TEMPLATE.md`](features/_TEMPLATE.md) | 新功能文档模板——新增功能记录时照此建,放对 领域 / 模块 |
 
 ## operations/(部署与运维)

@@ -276,6 +276,9 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponse(account *Acc
 	if hit, _, _ := detectOpenAICyberPolicy(upstreamBody); hit {
 		return false
 	}
+	if isOpenAIAPIKeyCreditBalanceExhausted(account, statusCode, upstreamBody) {
+		return true
+	}
 	if isOpenAIContextWindowError(upstreamMsg, upstreamBody) {
 		return false
 	}
@@ -427,6 +430,16 @@ func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHe
 		upstreamMsg,
 		retryableOnSameAccount || oauth429Retry,
 	)
+	if isOpenAIAPIKeyCreditBalanceExhausted(account, statusCode, responseBody) {
+		failoverErr.RetryableOnSameAccount = false
+		failoverErr.RequestScopedTransient = false
+		failoverErr.Stage = GatewayFailureStageAccountAuth
+		failoverErr.Scope = GatewayFailureScopeAccount
+		failoverErr.Reason = OpenAICreditBalanceExhaustedReason
+		failoverErr.NextAccountAction = NextAccountRetry
+		failoverErr.ClientStatusCode = http.StatusBadGateway
+		failoverErr.ClientMessage = openAIUpstreamAccessUnavailableClientMessage
+	}
 	if shouldDisable && account != nil && account.Platform == PlatformOpenAI && failoverErr.RequestScopedTransient {
 		// A configured model cooldown takes precedence over capacity-shed replay.
 		failoverErr.RetryableOnSameAccount = false
@@ -442,7 +455,9 @@ const (
 	openAIUpstreamAccessUnavailableClientMessage = "Upstream access is temporarily unavailable, please retry later"
 	// OpenAIUpstreamAccessStateReason marks a provider credential whose
 	// account, workspace, or organization is unavailable.
-	OpenAIUpstreamAccessStateReason = GatewayFailureReason("openai_upstream_access_state")
+	OpenAIUpstreamAccessStateReason       = GatewayFailureReason("openai_upstream_access_state")
+	OpenAICreditBalanceExhaustedReason    = GatewayFailureReason(openAICreditBalanceExhaustedCode)
+	AnthropicCreditBalanceExhaustedReason = GatewayFailureReason("anthropic_credit_balance_exhausted")
 	// OpenAIHTTPContinuationUnsupportedReason identifies accounts that cannot
 	// preserve an official Responses HTTP continuation without dropping state.
 	OpenAIHTTPContinuationUnsupportedReason = GatewayFailureReason("openai_http_continuation_unsupported")
@@ -647,6 +662,48 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		)
 	}
 
+	if isOpenAIAPIKeyCreditBalanceExhausted(account, resp.StatusCode, body) || resp.StatusCode == http.StatusPaymentRequired {
+		var reqModel string
+		if len(requestedModel) > 0 {
+			reqModel = strings.TrimSpace(requestedModel[0])
+		}
+		if reqModel == "" {
+			reqModel, _, _ = extractOpenAIRequestMetaFromBody(requestBody)
+			reqModel = canonicalOpenAIAccountSchedulingModel(account, reqModel)
+		}
+		shouldDisable := s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, reqModel)
+		kind := "http_error"
+		if shouldDisable {
+			kind = "failover"
+		}
+		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+			ProxyID:            opsUpstreamProxyID(account),
+			ProxyName:          opsUpstreamProxyName(account),
+			Platform:           account.Platform,
+			AccountID:          account.ID,
+			AccountName:        account.Name,
+			UpstreamStatusCode: resp.StatusCode,
+			UpstreamRequestID:  resp.Header.Get("x-request-id"),
+			Kind:               kind,
+			Message:            upstreamMsg,
+			Detail:             upstreamDetail,
+		})
+		if shouldDisable {
+			return nil, s.newOpenAIAccountFailoverError(account, resp.StatusCode, resp.Header, body, upstreamMsg, true, false)
+		}
+		MarkResponseCommitted(c)
+		c.JSON(http.StatusBadGateway, gin.H{
+			"error": gin.H{
+				"type":    "upstream_error",
+				"message": openAIUpstreamAccessUnavailableClientMessage,
+			},
+		})
+		if upstreamMsg == "" {
+			return nil, fmt.Errorf("upstream error: %d", resp.StatusCode)
+		}
+		return nil, fmt.Errorf("upstream error: %d message=%s", resp.StatusCode, upstreamMsg)
+	}
+
 	if status, errType, errMsg, matched := applyErrorPassthroughRule(
 		c,
 		PlatformOpenAI,
@@ -779,7 +836,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	case 402:
 		statusCode = http.StatusBadGateway
 		errType = "upstream_error"
-		errMsg = "Upstream payment required: insufficient balance or billing issue"
+		errMsg = openAIUpstreamAccessUnavailableClientMessage
 	case 403:
 		statusCode = http.StatusBadGateway
 		errType = "upstream_error"
@@ -878,6 +935,38 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		upstreamDetail = truncateString(string(body), maxBytes)
 	}
 	setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, upstreamDetail)
+
+	if isOpenAIAPIKeyCreditBalanceExhausted(account, resp.StatusCode, body) || resp.StatusCode == http.StatusPaymentRequired {
+		var modelForCooldown string
+		if len(requestedModel) > 0 {
+			modelForCooldown = requestedModel[0]
+		}
+		shouldDisable := s.handleOpenAIAccountUpstreamError(
+			c.Request.Context(), account, resp.StatusCode, resp.Header, body, modelForCooldown,
+		)
+		kind := "http_error"
+		if shouldDisable {
+			kind = "failover"
+		}
+		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+			ProxyID:            opsUpstreamProxyID(account),
+			ProxyName:          opsUpstreamProxyName(account),
+			Platform:           account.Platform,
+			AccountID:          account.ID,
+			AccountName:        account.Name,
+			UpstreamStatusCode: resp.StatusCode,
+			UpstreamRequestID:  resp.Header.Get("x-request-id"),
+			Kind:               kind,
+			Message:            upstreamMsg,
+			Detail:             upstreamDetail,
+		})
+		if shouldDisable {
+			return nil, s.newOpenAIAccountFailoverError(account, resp.StatusCode, resp.Header, body, upstreamMsg, true, false)
+		}
+		MarkResponseCommitted(c)
+		writeError(c, http.StatusBadGateway, "upstream_error", openAIUpstreamAccessUnavailableClientMessage)
+		return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
+	}
 
 	// Apply error passthrough rules
 	if status, errType, errMsg, matched := applyErrorPassthroughRule(

@@ -382,6 +382,41 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 
 	for scanner.Scan() {
 		line := scanner.Text()
+		if payload, ok := extractOpenAISSEDataLine(line); ok {
+			trimmedPayload := strings.TrimSpace(payload)
+			if trimmedPayload != "[DONE]" && isOpenAIAPIKeyCreditBalanceExhausted(account, http.StatusTooManyRequests, []byte(trimmedPayload)) {
+				rawPayload := []byte(trimmedPayload)
+				upstreamMsg := extractOpenAISSEErrorMessage(rawPayload)
+				if !clientOutputStarted {
+					return nil, s.newOpenAIStreamFailoverErrorWithModel(c, account, false, requestID, rawPayload, upstreamMsg, upstreamModel, resp.Header)
+				}
+				s.handleOpenAIStreamTerminalAccountSideEffects(c, account, rawPayload, upstreamMsg, resp.Header, upstreamModel)
+				s.recordOpenAIStreamUpstreamError(c, account, false, requestID, openAIStreamFailedAfterOutputKind, rawPayload, upstreamMsg)
+				safePayload, _ := sanitizeOpenAICreditExhaustedEventForClient(account, rawPayload)
+				if !clientDisconnected {
+					writeLine("data: " + string(safePayload))
+					writeLine("")
+					flushPending = true
+					flushToClient()
+				}
+				return &OpenAIForwardResult{
+					RequestID:                     requestID,
+					UpstreamHeaders:               resp.Header,
+					Usage:                         usage,
+					Model:                         originalModel,
+					BillingModel:                  billingModel,
+					UpstreamModel:                 upstreamModel,
+					UpstreamResponseModel:         observedUpstreamResponseModel(c),
+					UpstreamResponseModelConflict: observedUpstreamResponseModelConflict(c),
+					UpstreamResponseServiceTier:   observedUpstreamResponseServiceTier(c),
+					ReasoningEffort:               reasoningEffort,
+					ServiceTier:                   resolvedOpenAIUpstreamServiceTier(c, serviceTier),
+					Stream:                        true,
+					Duration:                      time.Since(startTime),
+					FirstTokenMs:                  firstTokenMs,
+				}, fmt.Errorf("upstream response failed: %s", openAIUpstreamAccessUnavailableClientMessage)
+			}
+		}
 		refusalDetector.ObserveSSELine(line)
 		if payload, ok := extractOpenAISSEDataLine(line); ok {
 			trimmedPayload := strings.TrimSpace(payload)
@@ -549,6 +584,11 @@ func (s *OpenAIGatewayService) bufferRawChatCompletions(
 			writeChatCompletionsError(c, http.StatusBadGateway, "api_error", "Failed to read upstream response")
 		}
 		return nil, fmt.Errorf("read upstream body: %w", err)
+	}
+	if isOpenAIAPIKeyCreditBalanceExhausted(account, http.StatusTooManyRequests, respBody) {
+		return nil, s.newOpenAIStreamFailoverErrorWithModel(
+			c, account, false, requestID, respBody, extractOpenAISSEErrorMessage(respBody), upstreamModel, resp.Header,
+		)
 	}
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
