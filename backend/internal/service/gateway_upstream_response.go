@@ -361,6 +361,14 @@ func (s *GatewayService) readUpstreamErrorBody(resp *http.Response) ([]byte, err
 	return io.ReadAll(io.LimitReader(resp.Body, limit))
 }
 
+func isAnthropicCreditBalance400(account *Account, statusCode int, body []byte) bool {
+	if account == nil || account.Platform != PlatformAnthropic || account.IsBedrock() || statusCode != http.StatusBadRequest {
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(extractUpstreamErrorMessage(body)))
+	return strings.Contains(msg, "credit balance")
+}
+
 func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, requestedModel ...string) (*ForwardResult, error) {
 	// Upstream returned a non-success HTTP status; count Ollama Cloud / OpenCode Go activity.
 	scheduleOllamaCloudUsageActivity(s.deferredService, account)
@@ -421,6 +429,20 @@ func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Res
 			shouldDisable = s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, requestedModel[0])
 		} else {
 			shouldDisable = s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, body)
+		}
+	}
+	if isAnthropicCreditBalance400(account, resp.StatusCode, body) {
+		return nil, &UpstreamFailoverError{
+			StatusCode:             resp.StatusCode,
+			ResponseBody:           body,
+			ResponseHeaders:        resp.Header.Clone(),
+			Stage:                  GatewayFailureStageAccountAuth,
+			Scope:                  GatewayFailureScopeAccount,
+			Reason:                 AnthropicCreditBalanceExhaustedReason,
+			NextAccountAction:      NextAccountRetry,
+			ClientStatusCode:       http.StatusBadGateway,
+			ClientMessage:          openAIUpstreamAccessUnavailableClientMessage,
+			RetryableOnSameAccount: !shouldDisable && account.IsPoolMode() && account.IsPoolModeRetryableStatus(resp.StatusCode),
 		}
 	}
 	if shouldDisable {

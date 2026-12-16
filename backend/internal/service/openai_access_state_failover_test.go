@@ -133,7 +133,7 @@ func TestOpenAIStreamEchoedAccessStateMessageDoesNotDisableOrFailover(t *testing
 	message := extractOpenAISSEErrorMessage(payload)
 
 	require.False(t, isOpenAIUpstreamAccessStateError(message, payload))
-	require.False(t, openAIStreamFailedEventShouldFailover(payload, message))
+	require.False(t, openAIStreamFailedEventShouldFailover(nil, payload, message))
 	status, disabled := svc.handleOpenAIStreamTerminalAccountSideEffects(nil, account, payload, message, nil)
 	require.Equal(t, http.StatusBadGateway, status)
 	require.False(t, disabled)
@@ -220,8 +220,8 @@ func TestOpenAIStreamSemanticStatusesPreservedAcrossTerminalShapes(t *testing.T)
 		t.Run(tt.name, func(t *testing.T) {
 			payload := []byte(tt.body)
 			message := extractOpenAISSEErrorMessage(payload)
-			require.Equal(t, tt.status, openAIStreamFailureStatus(payload, message))
-			require.Equal(t, tt.wantFailover, openAIStreamErrorEventShouldFailover(payload, message))
+			require.Equal(t, tt.status, openAIStreamFailureStatus(nil, payload, message))
+			require.Equal(t, tt.wantFailover, openAIStreamErrorEventShouldFailover(nil, payload, message))
 		})
 	}
 }
@@ -263,9 +263,9 @@ func TestOpenAIStreamSemanticStatusHonorsErrorStatusAlias(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			payload := []byte(tt.body)
 			message := extractOpenAISSEErrorMessage(payload)
-			require.Equal(t, tt.status, openAIStreamFailureStatus(payload, message))
-			require.Equal(t, tt.wantFailover, openAIStreamErrorEventShouldFailover(payload, message))
-			require.Equal(t, tt.wantFailover, openAIStreamFailedEventShouldFailover(payload, message))
+			require.Equal(t, tt.status, openAIStreamFailureStatus(nil, payload, message))
+			require.Equal(t, tt.wantFailover, openAIStreamErrorEventShouldFailover(nil, payload, message))
+			require.Equal(t, tt.wantFailover, openAIStreamFailedEventShouldFailover(nil, payload, message))
 		})
 	}
 }
@@ -281,14 +281,14 @@ func TestOpenAIStreamErrorStatusAliasKeepsGeneric5xxUnclassified(t *testing.T) {
 	payload := []byte(`{"type":"response.failed","response":{"error":{"code":"server_error","status":500,"type":"server_error","message":"rv_shape_invalid: temporary response validation failure after partial output; retry your request if your client can recover partial output."},"id":"resp_0","object":"response","status":"failed"},"sequence_number":80}`)
 	message := extractOpenAISSEErrorMessage(payload)
 
-	require.Equal(t, http.StatusBadGateway, openAIStreamFailureStatus(payload, message))
+	require.Equal(t, http.StatusBadGateway, openAIStreamFailureStatus(nil, payload, message))
 	require.False(t, openAIStreamCredentialAuthFailure(payload))
-	require.True(t, openAIStreamFailedEventShouldFailover(payload, message))
+	require.True(t, openAIStreamFailedEventShouldFailover(nil, payload, message))
 }
 
 func TestOpenAIStreamBareErrorUsesSemanticFailover(t *testing.T) {
 	payload := []byte(`{"error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"slow down"}}`)
-	require.True(t, openAIStreamErrorEventShouldFailover(payload, "slow down"))
+	require.True(t, openAIStreamErrorEventShouldFailover(nil, payload, "slow down"))
 }
 
 func TestOpenAIStream403FailoverRequiresStructuredAccountCredentialSignal(t *testing.T) {
@@ -326,9 +326,9 @@ func TestOpenAIStream403FailoverRequiresStructuredAccountCredentialSignal(t *tes
 		t.Run(tt.name, func(t *testing.T) {
 			payload := []byte(tt.payload)
 			message := extractOpenAISSEErrorMessage(payload)
-			require.Equal(t, http.StatusForbidden, openAIStreamFailureStatus(payload, message))
-			require.Equal(t, tt.want, openAIStreamFailedEventShouldFailover(payload, message))
-			require.Equal(t, tt.want, openAIStreamErrorEventShouldFailover(payload, message))
+			require.Equal(t, http.StatusForbidden, openAIStreamFailureStatus(nil, payload, message))
+			require.Equal(t, tt.want, openAIStreamFailedEventShouldFailover(nil, payload, message))
+			require.Equal(t, tt.want, openAIStreamErrorEventShouldFailover(nil, payload, message))
 		})
 	}
 }

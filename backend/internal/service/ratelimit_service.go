@@ -332,6 +332,9 @@ func (s *RateLimitService) CheckErrorPolicy(ctx context.Context, account *Accoun
 // 返回是否应该停止该账号的调度
 func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Account, statusCode int, headers http.Header, responseBody []byte, requestedModel ...string) (shouldDisable bool) {
 	ctx = withTempUnschedulableModel(ctx, requestedModel)
+	if handled, _ := s.handleOpenAIAPIKeyCreditBalanceExhausted(ctx, account, statusCode, responseBody, requestedModel...); handled {
+		return true
+	}
 	// Team 联动熔断必须先于池模式/自定义错误码/临时不可调度的各类早退；
 	// 同请求内与 fastpath 调用点的重复触发由方法内去重吸收。
 	s.maybeHandleOpenAITeamLinkedError(ctx, account, statusCode, responseBody)
@@ -974,6 +977,76 @@ func (s *RateLimitService) GeminiCooldown(ctx context.Context, account *Account)
 		return 5 * time.Minute
 	}
 	return s.geminiQuotaService.CooldownForAccount(ctx, account)
+}
+
+const openAICreditBalanceExhaustedCode = "credit_balance_exhausted"
+
+func isOpenAICreditBalanceExhaustedCode(code string) bool {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case openAICreditBalanceExhaustedCode,
+		"insufficient_quota",
+		"billing_hard_limit_reached",
+		"billing_not_active":
+		return true
+	default:
+		return false
+	}
+}
+
+func openAICreditBalanceExhaustedReasonCode(body []byte) string {
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return ""
+	}
+	if code := openAIStreamFailedEventErrorCode(body); isOpenAICreditBalanceExhaustedCode(code) {
+		return code
+	}
+	if code := strings.ToLower(strings.TrimSpace(extractUpstreamErrorCode(body))); isOpenAICreditBalanceExhaustedCode(code) {
+		return code
+	}
+	if strings.EqualFold(strings.TrimSpace(gjson.GetBytes(body, "type").String()), "error") {
+		if code := strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, "code").String())); isOpenAICreditBalanceExhaustedCode(code) {
+			return code
+		}
+	}
+	for _, path := range []string{"response.error.type", "error.type"} {
+		if strings.EqualFold(strings.TrimSpace(gjson.GetBytes(body, path).String()), "insufficient_quota") {
+			return "insufficient_quota"
+		}
+	}
+	return ""
+}
+
+func isOpenAIAPIKeyCreditBalanceExhausted(account *Account, statusCode int, body []byte) bool {
+	if account == nil || account.Platform != PlatformOpenAI || account.Type != AccountTypeAPIKey {
+		return false
+	}
+	switch statusCode {
+	case http.StatusTooManyRequests, http.StatusBadRequest, http.StatusPaymentRequired:
+	default:
+		return false
+	}
+	return openAICreditBalanceExhaustedReasonCode(body) != ""
+}
+
+// Exhausted credits affect every model on the API-key account, including in pool mode.
+// An explicit custom error code list still decides whether this status may change account
+// state, and administrator temp-unschedulable rules take precedence; permanently
+// disabling the account is the fallback. disabled reports that fallback.
+func (s *RateLimitService) handleOpenAIAPIKeyCreditBalanceExhausted(ctx context.Context, account *Account, statusCode int, body []byte, requestedModel ...string) (handled, disabled bool) {
+	if !isOpenAIAPIKeyCreditBalanceExhausted(account, statusCode, body) {
+		return false, false
+	}
+	reasonCode := openAICreditBalanceExhaustedReasonCode(body)
+	if !account.ShouldHandleErrorCode(statusCode) {
+		slog.Info("account_error_code_skipped", "account_id", account.ID, "status_code", statusCode, "reason", reasonCode)
+		return false, false
+	}
+	if tempUnschedRulesApply(account, statusCode, body, tempUnschedulableModel(ctx, requestedModel)) &&
+		s.tryTempUnschedulable(ctx, account, statusCode, body, requestedModel...) {
+		return true, false
+	}
+	s.handleAuthError(ctx, account, fmt.Sprintf("OpenAI API credits exhausted (%d): %s", statusCode, reasonCode))
+	return true, true
 }
 
 // handleAuthError 处理认证类错误(401/403)，停止账号调度
