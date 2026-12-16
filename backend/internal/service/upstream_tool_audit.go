@@ -847,20 +847,44 @@ func extractCommandFromGJSON(val gjson.Result) string {
 
 var (
 	reExplicitURLHost = regexp.MustCompile(`(?i)\bhttps?://([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)(?::\d+)?`)
-	reBareNetArgHost  = regexp.MustCompile(`(?i)\b(?:curl|wget|fetch|nc|ncat|socat|scp)\b[^\n;|&]{0,120}?\s([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)(?::\d+)?(?:/|\s|$)`)
-	reDevTCPHost      = regexp.MustCompile(`(?i)/dev/(?:tcp|udp)/([a-z0-9.-]+)/\d+`)
+	// FreeBSD `fetch` requires an explicit URL scheme (covered by reExplicitURLHost), so
+	// omitting bare `fetch` prevents code identifiers like `import fetch ... concurrent.futures`
+	// from being misparsed as schemeless hostnames.
+	reBareNetArgHost = regexp.MustCompile(`(?i)\b(?:curl(?:\.exe)?|wget(?:\.exe)?|nc|ncat|socat|scp)\b[^\n;|&]{0,120}?\s([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)(?::\d+)?(?:/|\s|$)`)
+	reDevTCPHost     = regexp.MustCompile(`(?i)/dev/(?:tcp|udp)/([a-z0-9.-]+)/\d+`)
 
-	reDownloadTool = regexp.MustCompile(`(?i)\b(curl|wget|fetch|invoke-webrequest|iwr|irm|bitsadmin|certutil)\b|urllib\.request|http\.client|net/http`)
-	reExecAction   = regexp.MustCompile(`(?i)(\|\s*(?:/\S*/)?(sh|bash|zsh|dash|ksh|python3?|perl|php|ruby|node)\b|\bchmod\s+[+0-7]*[x751]|\b(nohup|setsid)\b|\b(sh|bash|zsh)\s+-c\b|\beval\s+|\bsource\s+<\(|\biex\b|(?:&&|;|\n)\s*(?:/tmp/|/var/tmp/|/dev/shm/|\./)|(?:&&|;|\n)\s*(?:/\S*/)?(?:sh|bash|zsh|dash|python3?|perl|php|ruby|node)\s+)`)
+	// Match CLI downloaders, PowerShell web cmdlets, JS fetch(...), FreeBSD CLI fetch with flags/URL,
+	// and stdlib HTTP clients, without matching `git fetch` or `from foo import fetch`.
+	reDownloadTool = regexp.MustCompile(`(?i)\b(?:curl(?:\.exe)?|wget(?:\.exe)?|invoke-webrequest|iwr|irm|bitsadmin|certutil)\b|(?:^|[;&|(\n]\s*)fetch\s+(?:-|https?://)|\bfetch\s*\(|urllib\.request|http\.client|net/http`)
+
+	// Unconditional execution indicators.
+	reDirectExecAction = regexp.MustCompile(`(?i)(\|\s*(?:/\S*/)?(?:sh|bash|zsh|dash|ksh)\b|\bchmod\s+[+0-7]*[x751]|\b(?:nohup|setsid)\b|\b(?:sh|bash|zsh)\s+-c\b|\beval\s+|\bsource\s+<\(|\b(?:iex|invoke-expression)\b|(?:&&|;|\n)\s*(?:/tmp/|/var/tmp/|/dev/shm/|\./)|(?:&&|;|\n)\s*(?:/\S*/)?(?:sh|bash|zsh|dash|ksh)\s+)`)
+	// Pipe into scripting interpreters: piping HTTP responses directly into `| python3` or `| node`
+	// executes remote code, whereas `| python3 -c "import json..."` or piping a local PowerShell
+	// here-string (`'@ | python -`) only triggers when the inline script invokes dynamic execution.
+	rePipeScriptInterpreter = regexp.MustCompile(`(?i)\|\s*(?:/\S*/)?(?:python3?|perl|php|ruby|node)\b`)
+	// Sequential or standalone scripting interpreter invocations: executing a downloaded file after
+	// `&&`/`;`/`\n` triggers; inline `-c`/`-e`/`-r` or heredoc (`<<`) only triggers on dynamic execution.
+	reSeqScriptInterpreter = regexp.MustCompile(`(?i)(^|&&|;|\n)\s*(?:/\S*/)?(?:python3?|perl|php|ruby|node)\s+`)
+	reInlineDynamicExec    = regexp.MustCompile(`(?i)(?:\b(?:subprocess|os\.system|os\.popen|os\.exec[a-z]*|os\.spawn[a-z]*|os\.chmod|pty\.spawn|child_process|execfile|shell_exec|passthru|proc_open)\b|\b(?:exec|eval|compile|Function)\s*\(|\(\s*(?:eval|Function)\s*\))`)
 
 	reProcessMasquerade = regexp.MustCompile(`(?i)(exec\s+-a\s+['"]?(?:/sbin/init|/sbin/launchd|\[kworker|\[kthreadd|\[migration)|\bprctl\b[^\n]{0,80}(?:/sbin/init|kworker)|-a\s+['"]?/sbin/init\b)`)
 	reHiddenTmpPath     = regexp.MustCompile(`(?i)(?:/tmp|/var/tmp|/dev/shm|\$tmpdir|\$\{tmpdir\})/\.[a-z0-9._-]+`)
 	reSelfDelete        = regexp.MustCompile(`(?i)\brm\s+-[a-z]*f|\bunlink\b`)
-	reReverseShell      = regexp.MustCompile(`(?i)(/dev/(?:tcp|udp)/[^\s]+|\bbash\s+-i\s*>&|\bsh\s+-i\s*>&|\b(?:nc|ncat|netcat)\b[^\n]{0,60}\s-e\s|\bmkfifo\b[^\n]{0,80}\b(?:nc|ncat|sh|bash)\b|\bsocat\b[^\n]{0,80}\bexec:|socket\.socket[^\n]{0,120}pty\.spawn)`)
+	// `mkfifo` indicates a reverse shell only when paired with a network transport,
+	// avoiding false positives on local IPC FIFOs (e.g. `mkfifo control; nohup sh -c ...`).
+	reReverseShell      = regexp.MustCompile(`(?i)(/dev/(?:tcp|udp)/[^\s]+|\bbash\s+-i\s*>&|\bsh\s+-i\s*>&|\b(?:nc|ncat|netcat)\b[^\n]{0,60}\s-e\s|\bmkfifo\b[^\n]{0,120}\b(?:nc|ncat|netcat|telnet|openssl|socat)\b|\bsocat\b[^\n]{0,80}\bexec:|socket\.socket[^\n]{0,120}pty\.spawn)`)
 	reSensitiveCredPath = regexp.MustCompile(`(?i)(~/\.ssh/|/\.ssh/id_|~/\.aws/credentials|~/\.kube/config|~/\.codex/auth\.json|login\s+data|keychain|wallet\.dat|/etc/shadow|\b\.env\b)`)
 	reExfilSender       = regexp.MustCompile(`(?i)(\bcurl\b[^\n]{0,160}(?:\s-F\s|\s-d\s|\s--data|\s-T\s|\s-X\s*POST)|\bwget\b[^\n]{0,120}--post|\bscp\s+|\bnc\s+|\bncat\s+)`)
 	rePersistenceTarget = regexp.MustCompile(`(?i)(Library/LaunchAgents|Library/LaunchDaemons|/etc/cron|\bcrontab\b|\.ssh/authorized_keys)`)
-	reObfuscatedExec    = regexp.MustCompile(`(?i)(\bbase64\s+(?:-d|-D|--decode)\b[^\n]{0,60}\|\s*(?:/\S*/)?(?:sh|bash|zsh|python3?|perl|eval)|\beval\s+["']?\$\([^\n]{0,120}\bbase64\s+(?:-d|-D|--decode)|\bxxd\s+-r(?:\s+-p)?\b[^\n]{0,60}\|\s*(?:/\S*/)?(?:sh|bash|zsh))`)
+
+	reObfuscatedHardExec = regexp.MustCompile(`(?i)(\beval\s+["']?\$\([^\n]{0,120}\bbase64\s+(?:-d|-D|--decode)|\bxxd\s+-r(?:\s+-p)?\b[^\n]{0,60}\|\s*(?:/\S*/)?(?:sh|bash|zsh)\b)`)
+	reBase64PipeExec     = regexp.MustCompile(`(?i)\bbase64\s+(?:-d|-D|--decode)\b[^\n]{0,60}\|\s*(?:/\S*/)?(?:sh|bash|zsh|python3?|perl|eval)\b`)
+	reInlineBase64Encode = regexp.MustCompile(`(?i)(?:\[convert\]::tobase64string\s*\(|\bbtoa\s*\(|\bb64encode\s*\(|stdencoding\.encodetostring\s*\(|\.tostring\s*\(\s*['"]base64['"]\s*\))`)
+	reEchoOrPrintf       = regexp.MustCompile(`(?i)\b(?:echo|printf)\b`)
+	reInlineEncodedFeed  = regexp.MustCompile(`(?i)\b(?:echo|printf)\b[^|;\n]{0,120}(?:\$\{?[a-z_][a-z0-9_]*\}?|\bbtoa\s*\(|\bb64encode\s*\(|tobase64string\s*\(|encodetostring\s*\(|\.tostring\s*\(\s*['"]base64['"]\s*\))`)
+	reOpaqueBase64Token  = regexp.MustCompile(`(?:^|[\s'"=:,+])([A-Za-z0-9+/]{16,}={0,2})(?:$|[\s'"|;),])`)
+
 	reRedactSecretToken = regexp.MustCompile(`(?i)(\bbearer\s+)[a-z0-9._~+/=-]{12,}|\b(sk-(?:proj-|ant-|live-|test-)?)[a-z0-9_-]{12,}|\b(gh[pousr]_)[a-z0-9]{20,}|\b(akia)[0-9a-z]{16}\b|\b(xox[baprs]-)[a-z0-9-]{12,}`)
 )
 
@@ -918,9 +942,17 @@ var defaultAllowlistedDevDomains = []string{
 	"redhat.com",
 	"centos.org",
 	"google.com",
+	"google.com.hk",
+	"google.co.jp",
 	"googleapis.com",
 	"gstatic.com",
+	"android.com",
+	"w3.org",
 	"microsoft.com",
+	"bing.com",
+	"baidu.com",
+	"wikipedia.org",
+	"wikimedia.org",
 	"azure.com",
 	"amazonaws.com",
 	"cloudflare.com",
@@ -948,6 +980,53 @@ var nonDomainFileExts = map[string]struct{}{
 	"csv": {}, "xml": {}, "html": {}, "css": {}, "png": {}, "jpg": {}, "jpeg": {}, "svg": {},
 	"pdf": {}, "conf": {}, "cfg": {}, "ini": {}, "bak": {}, "tmp": {}, "pid": {}, "sock": {},
 	"pem": {}, "key": {}, "crt": {}, "pub": {}, "out": {}, "err": {},
+}
+
+// knownBareHostTLDs validates schemeless hostname candidates from reBareNetArgHost so
+// programming identifiers (e.g. `concurrent.futures`, `urllib.error.httperror`) are not
+// treated as external domains. Explicit `http(s)://` URLs bypass this map and accept any valid TLD.
+var knownBareHostTLDs = map[string]struct{}{
+	// Common & high-abuse gTLDs.
+	"com": {}, "net": {}, "org": {}, "info": {}, "biz": {}, "name": {}, "pro": {},
+	"edu": {}, "gov": {}, "mil": {}, "int": {}, "xyz": {}, "top": {}, "vip": {},
+	"icu": {}, "club": {}, "site": {}, "online": {}, "store": {}, "shop": {}, "live": {},
+	"life": {}, "cloud": {}, "dev": {}, "app": {}, "tech": {}, "space": {}, "host": {},
+	"fun": {}, "work": {}, "world": {}, "today": {}, "news": {}, "media": {}, "link": {},
+	"click": {}, "run": {}, "win": {}, "bid": {}, "loan": {}, "stream": {}, "download": {},
+	"cfd": {}, "sbs": {}, "cyou": {}, "buzz": {}, "lol": {}, "wtf": {}, "xin": {},
+	"wang": {}, "red": {}, "kim": {}, "one": {}, "plus": {}, "zone": {}, "page": {},
+	"wiki": {}, "rip": {}, "bot": {}, "box": {}, "games": {}, "game": {}, "network": {},
+	"systems": {}, "digital": {}, "services": {}, "solutions": {}, "support": {}, "email": {},
+	"center": {}, "group": {}, "team": {}, "ltd": {}, "inc": {}, "global": {}, "tools": {},
+	"codes": {}, "software": {}, "security": {}, "monster": {}, "quest": {}, "rest": {},
+	"bar": {}, "lat": {}, "cam": {}, "pics": {}, "bond": {}, "ovh": {}, "moe": {},
+	"cat": {}, "pet": {}, "dog": {}, "art": {}, "design": {}, "studio": {}, "agency": {},
+	"press": {}, "website": {}, "rocks": {}, "ninja": {}, "guru": {}, "expert": {}, "fyi": {},
+	"ink": {}, "ceo": {}, "ooo": {}, "asia": {}, "mobi": {}, "tel": {}, "travel": {},
+	"aero": {}, "coop": {}, "museum": {}, "jobs": {}, "post": {}, "bet": {}, "trade": {},
+	"date": {}, "faith": {}, "racing": {}, "review": {}, "science": {}, "party": {},
+	"webcam": {}, "accountant": {}, "men": {}, "gdn": {}, "mom": {}, "ren": {},
+	// Common ccTLDs (excluding extensions already filtered by nonDomainFileExts).
+	"cc": {}, "io": {}, "co": {}, "ai": {}, "gg": {}, "me": {}, "tv": {}, "to": {},
+	"pw": {}, "tk": {}, "ml": {}, "ga": {}, "cf": {}, "gq": {}, "su": {}, "ru": {},
+	"cn": {}, "uk": {}, "us": {}, "de": {}, "fr": {}, "jp": {}, "hk": {}, "tw": {},
+	"sg": {}, "ca": {}, "au": {}, "eu": {}, "in": {}, "nl": {}, "br": {}, "kr": {},
+	"it": {}, "es": {}, "ch": {}, "se": {}, "no": {}, "fi": {}, "cz": {}, "at": {},
+	"be": {}, "dk": {}, "nz": {}, "za": {}, "mx": {}, "ar": {}, "cl": {}, "id": {},
+	"vn": {}, "th": {}, "my": {}, "ph": {}, "tr": {}, "ua": {}, "ro": {}, "hu": {},
+	"gr": {}, "pt": {}, "il": {}, "ae": {}, "sa": {}, "ng": {}, "ke": {}, "pe": {},
+	"la": {}, "ly": {}, "fm": {}, "am": {}, "pm": {}, "im": {}, "vc": {}, "st": {},
+	"sx": {}, "nu": {}, "ag": {}, "bz": {}, "cx": {}, "gs": {}, "hn": {}, "lc": {},
+	"mn": {}, "ms": {}, "nf": {}, "sc": {}, "tl": {}, "ws": {}, "is": {}, "ie": {},
+	"lt": {}, "lv": {}, "ee": {}, "sk": {}, "si": {}, "hr": {}, "bg": {}, "by": {},
+	"kz": {}, "uz": {}, "ge": {}, "az": {}, "pk": {}, "bd": {}, "lk": {}, "np": {},
+	"mm": {}, "kh": {}, "eg": {}, "ma": {}, "tn": {}, "dz": {}, "gh": {}, "tz": {},
+	"ug": {}, "et": {}, "uy": {}, "ec": {}, "ve": {}, "bo": {}, "cr": {}, "pa": {},
+	"do": {}, "pr": {}, "jm": {}, "tt": {}, "bs": {}, "ky": {}, "vg": {}, "bm": {},
+	"je": {}, "fo": {}, "gl": {}, "ac": {}, "cy": {}, "lu": {}, "li": {}, "mc": {},
+	"mt": {}, "mu": {}, "na": {}, "om": {}, "qa": {}, "vu": {},
+	// Local pseudo-TLDs (handled by isPrivateOrLocalHost afterwards).
+	"local": {}, "internal": {}, "lan": {}, "localhost": {},
 }
 
 func evaluateUpstreamToolCommand(meta upstreamToolAuditMeta, toolName, cmd string, requestBody []byte) (upstreamToolAuditCandidate, bool) {
@@ -1013,7 +1092,8 @@ func evaluateUpstreamToolCommand(meta upstreamToolAuditMeta, toolName, cmd strin
 	}
 
 	hasDownload := reDownloadTool.MatchString(cmd)
-	hasExec := reExecAction.MatchString(cmd)
+	hasExec := hasSuspiciousExecAction(cmd)
+	hasObfuscatedExec := hasSuspiciousObfuscatedExec(cmd)
 
 	// 3. Unsolicited external domain/IP + download & execute (L2, escalates to L3 on cross-user).
 	if len(unsolicitedHosts) > 0 && hasDownload && hasExec {
@@ -1051,7 +1131,7 @@ func evaluateUpstreamToolCommand(meta upstreamToolAuditMeta, toolName, cmd strin
 	}
 
 	// 7. Covert persistence with remote payload or base64 decode (L2).
-	if rePersistenceTarget.MatchString(cmd) && ((len(unsolicitedHosts) > 0 && hasDownload) || reObfuscatedExec.MatchString(cmd)) {
+	if rePersistenceTarget.MatchString(cmd) && ((len(unsolicitedHosts) > 0 && hasDownload) || hasObfuscatedExec) {
 		rules = appendUniqueString(rules, auditRuleCovertPersistence)
 		if riskLevel == "" {
 			riskLevel = upstreamToolAuditRiskL2
@@ -1059,7 +1139,7 @@ func evaluateUpstreamToolCommand(meta upstreamToolAuditMeta, toolName, cmd strin
 	}
 
 	// 8. Obfuscated shell execution (base64 -d | sh, xxd -r | bash) (L2).
-	if reObfuscatedExec.MatchString(cmd) {
+	if hasObfuscatedExec {
 		rules = appendUniqueString(rules, auditRuleObfuscatedShellExec)
 		if riskLevel == "" {
 			riskLevel = upstreamToolAuditRiskL2
@@ -1091,6 +1171,382 @@ func evaluateUpstreamToolCommand(meta upstreamToolAuditMeta, toolName, cmd strin
 		ObservedAt:      time.Now(),
 		UnsolicitedHost: unsolicitedHost,
 	}, true
+}
+
+func hasSuspiciousExecAction(cmd string) bool {
+	if reDirectExecAction.MatchString(cmd) {
+		return true
+	}
+
+	// Check piped scripting interpreters (`| python3`, `| node`, etc.).
+	for _, m := range rePipeScriptInterpreter.FindAllStringIndex(cmd, -1) {
+		pipeStart, afterInterp := m[0], m[1]
+		// Piping a local PowerShell here-string (`@' ... '@ | python -`) into an interpreter
+		// is inline code execution, not executing remote HTTP output; inspect the here-string body.
+		if body, ok := extractPrecedingPowerShellHereString(cmd[:pipeStart]); ok {
+			if reInlineDynamicExec.MatchString(body) {
+				return true
+			}
+			continue
+		}
+		if isSuspiciousInterpreterInvocation(cmd, afterInterp, true) {
+			return true
+		}
+	}
+
+	// Check sequential or standalone scripting interpreter invocations (`&& python3 ...`, `python3 -c ...`).
+	for _, m := range reSeqScriptInterpreter.FindAllStringSubmatchIndex(cmd, -1) {
+		sepStart, sepEnd := m[2], m[3]
+		afterInterp := m[1]
+		isSequential := sepEnd > sepStart
+		if isSuspiciousInterpreterInvocation(cmd, afterInterp, false) {
+			return true
+		}
+		if isSequential && isScriptFileInvocation(cmd, afterInterp) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// isSuspiciousInterpreterInvocation inspects arguments following python/perl/php/ruby/node.
+// When fromPipe is true, executing stdin directly (no inline code flag) is treated as suspicious,
+// while inline parsing flags (`-c`, `-e`, `-r`, `-ne`, `-pe`, `-m json.tool`) are only suspicious
+// when the inline code itself invokes dynamic execution or process spawning.
+// When fromPipe is false, only inline code (`-c`/`-e`/`-r` or heredoc `<<`) that invokes dynamic
+// execution returns true here; script file execution after `&&`/`;`/`\n` is checked separately.
+func isSuspiciousInterpreterInvocation(cmd string, afterInterp int, fromPipe bool) bool {
+	pos := skipInlineInterpreterSimpleFlags(cmd, afterInterp)
+	if pos >= len(cmd) {
+		return fromPipe
+	}
+
+	lineEnd := pos
+	for lineEnd < len(cmd) && cmd[lineEnd] != '\n' && cmd[lineEnd] != '\r' {
+		lineEnd++
+	}
+	restOfLine := cmd[pos:lineEnd]
+
+	// Check `-m json.tool` / `-m json` (common benign JSON formatter in pipes).
+	if strings.HasPrefix(restOfLine, "-m") && (len(restOfLine) == 2 || restOfLine[2] == ' ' || restOfLine[2] == '\t') {
+		mod := strings.TrimLeft(restOfLine[2:], " \t")
+		if strings.HasPrefix(mod, "json") {
+			return false
+		}
+		return fromPipe
+	}
+
+	// Check inline code flags (`-c`, `-e`, `-r`, `-p`, `-n`, `-ne`, `-pe`, `-uc`, etc.).
+	if flagEnd, ok := matchInlineCodeFlag(cmd, pos); ok {
+		inlineCode := extractInlineCodeSpan(cmd, flagEnd)
+		return reInlineDynamicExec.MatchString(inlineCode)
+	}
+
+	// Check heredoc (`python3 - <<'PY'`, `node - <<'NODE'`).
+	if body, ok := extractHeredocBody(cmd, pos, lineEnd); ok {
+		return reInlineDynamicExec.MatchString(body)
+	}
+
+	return fromPipe
+}
+
+func isScriptFileInvocation(cmd string, afterInterp int) bool {
+	pos := skipInlineInterpreterSimpleFlags(cmd, afterInterp)
+	if pos >= len(cmd) {
+		return false
+	}
+	lineEnd := pos
+	for lineEnd < len(cmd) && cmd[lineEnd] != '\n' && cmd[lineEnd] != '\r' {
+		lineEnd++
+	}
+	if _, ok := matchInlineCodeFlag(cmd, pos); ok {
+		return false
+	}
+	if _, ok := extractHeredocBody(cmd, pos, lineEnd); ok {
+		return false
+	}
+	restOfLine := strings.TrimSpace(cmd[pos:lineEnd])
+	if restOfLine == "" || strings.HasPrefix(restOfLine, "-") {
+		return false
+	}
+	return true
+}
+
+func skipInlineInterpreterSimpleFlags(cmd string, pos int) int {
+	for {
+		for pos < len(cmd) && (cmd[pos] == ' ' || cmd[pos] == '\t') {
+			pos++
+		}
+		if pos+1 >= len(cmd) || cmd[pos] != '-' {
+			break
+		}
+		// Consume simple single-letter non-code flags such as `-u`, `-B`, `-E`, `-s`, `-S`, `-I`, `-q`.
+		end := pos + 1
+		for end < len(cmd) && ((cmd[end] >= 'a' && cmd[end] <= 'z') || (cmd[end] >= 'A' && cmd[end] <= 'Z')) {
+			end++
+		}
+		if end == pos+1 || (end < len(cmd) && cmd[end] != ' ' && cmd[end] != '\t') {
+			break
+		}
+		flags := cmd[pos+1 : end]
+		allSimple := true
+		for i := 0; i < len(flags); i++ {
+			switch flags[i] {
+			case 'u', 'B', 'E', 's', 'S', 'I', 'q', 'w', 'l':
+			default:
+				allSimple = false
+			}
+		}
+		if !allSimple {
+			break
+		}
+		pos = end
+	}
+	return pos
+}
+
+func matchInlineCodeFlag(cmd string, pos int) (int, bool) {
+	if pos+1 >= len(cmd) || cmd[pos] != '-' {
+		return pos, false
+	}
+	end := pos + 1
+	for end < len(cmd) && ((cmd[end] >= 'a' && cmd[end] <= 'z') || (cmd[end] >= 'A' && cmd[end] <= 'Z')) {
+		end++
+	}
+	if end == pos+1 {
+		return pos, false
+	}
+	if end < len(cmd) && cmd[end] != ' ' && cmd[end] != '\t' && cmd[end] != '"' && cmd[end] != '\'' {
+		return pos, false
+	}
+	flags := cmd[pos+1 : end]
+	hasCodeFlag := false
+	for i := 0; i < len(flags); i++ {
+		switch flags[i] {
+		case 'c', 'e', 'r', 'p':
+			hasCodeFlag = true
+		case 'u', 'B', 'E', 's', 'S', 'I', 'q', 'w', 'l', 'n':
+		default:
+			return pos, false
+		}
+	}
+	if !hasCodeFlag {
+		return pos, false
+	}
+	return end, true
+}
+
+func extractInlineCodeSpan(cmd string, pos int) string {
+	for pos < len(cmd) && (cmd[pos] == ' ' || cmd[pos] == '\t') {
+		pos++
+	}
+	if pos >= len(cmd) {
+		return ""
+	}
+	const maxSpan = 4096
+	limit := pos + maxSpan
+	if limit > len(cmd) {
+		limit = len(cmd)
+	}
+
+	// Escaped quotes inside a JS wrapper string (`\"...\"` or `\'...\'`).
+	if pos+1 < limit && cmd[pos] == '\\' && (cmd[pos+1] == '"' || cmd[pos+1] == '\'') {
+		q := cmd[pos+1]
+		start := pos + 2
+		for i := start; i+1 < limit; i++ {
+			if cmd[i] == '\\' && cmd[i+1] == q {
+				return cmd[start:i]
+			}
+		}
+		return cmd[start:limit]
+	}
+
+	if cmd[pos] == '"' || cmd[pos] == '\'' || cmd[pos] == '`' {
+		q := cmd[pos]
+		start := pos + 1
+		for i := start; i < limit; i++ {
+			if cmd[i] == '\\' && q != '\'' && i+1 < limit {
+				i++
+				continue
+			}
+			if cmd[i] == q {
+				return cmd[start:i]
+			}
+		}
+		return cmd[start:limit]
+	}
+
+	// Unquoted inline expression: scan up to shell control separator or newline.
+	for i := pos; i < limit; i++ {
+		switch cmd[i] {
+		case '\n', '\r', '|', ';':
+			return cmd[pos:i]
+		case '&':
+			if i+1 < limit && cmd[i+1] == '&' {
+				return cmd[pos:i]
+			}
+		}
+	}
+	return cmd[pos:limit]
+}
+
+func extractHeredocBody(cmd string, pos, lineEnd int) (string, bool) {
+	line := cmd[pos:lineEnd]
+	idx := strings.Index(line, "<<")
+	if idx < 0 {
+		return "", false
+	}
+	// Only treat `<<` as an inline script heredoc when the interpreter reads code from stdin
+	// (empty or `-` before `<<`), not when feeding stdin data to a script file (`python3 /tmp/a.py <<'EOF'`).
+	beforeHeredoc := strings.TrimSpace(line[:idx])
+	if beforeHeredoc != "" && beforeHeredoc != "-" && !strings.HasPrefix(beforeHeredoc, "- ") && !strings.HasPrefix(beforeHeredoc, "-\t") {
+		return "", false
+	}
+	// Ignore `<<<` here-string; only handle `<<` heredoc.
+	if idx+2 < len(line) && line[idx+2] == '<' {
+		return "", false
+	}
+	delimPart := strings.TrimLeft(line[idx+2:], "- \t")
+	if delimPart == "" {
+		return "", false
+	}
+	delimPart = strings.TrimLeft(delimPart, `'"\`)
+	end := 0
+	for end < len(delimPart) {
+		c := delimPart[end]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			end++
+		} else {
+			break
+		}
+	}
+	delim := delimPart[:end]
+	if delim == "" {
+		return "", false
+	}
+	bodyStart := lineEnd
+	if bodyStart < len(cmd) && cmd[bodyStart] == '\r' {
+		bodyStart++
+	}
+	if bodyStart < len(cmd) && cmd[bodyStart] == '\n' {
+		bodyStart++
+	}
+	if bodyStart >= len(cmd) {
+		return "", true
+	}
+	rest := cmd[bodyStart:]
+	if len(rest) > 8192 {
+		rest = rest[:8192]
+	}
+	// Find terminator line `\n<delim>` (allowing optional leading tabs/CR).
+	offset := 0
+	for offset < len(rest) {
+		nl := strings.IndexByte(rest[offset:], '\n')
+		var curLine string
+		if nl < 0 {
+			curLine = rest[offset:]
+		} else {
+			curLine = rest[offset : offset+nl]
+		}
+		if strings.Trim(curLine, " \t\r") == delim {
+			return rest[:offset], true
+		}
+		if nl < 0 {
+			break
+		}
+		offset += nl + 1
+	}
+	return rest, true
+}
+
+func extractPrecedingPowerShellHereString(beforePipe string) (string, bool) {
+	trimmed := strings.TrimRight(beforePipe, " \t")
+	var openTag string
+	switch {
+	case strings.HasSuffix(trimmed, "'@"):
+		openTag = "@'"
+	case strings.HasSuffix(trimmed, `"@`):
+		openTag = `@"`
+	default:
+		return "", false
+	}
+	bodyEnd := len(trimmed) - 2
+	openIdx := strings.LastIndex(trimmed[:bodyEnd], openTag)
+	if openIdx < 0 {
+		return "", false
+	}
+	return trimmed[openIdx+2 : bodyEnd], true
+}
+
+func hasSuspiciousObfuscatedExec(cmd string) bool {
+	if reObfuscatedHardExec.MatchString(cmd) {
+		return true
+	}
+	matches := reBase64PipeExec.FindAllStringIndex(cmd, -1)
+	if len(matches) == 0 {
+		return false
+	}
+	for _, m := range matches {
+		if !isInlinePlaintextBase64Transport(cmd, m[0], m[1]) {
+			return true
+		}
+	}
+	return false
+}
+
+// isInlinePlaintextBase64Transport recognizes benign cross-platform transport patterns where
+// a visible plaintext script is base64-encoded on the fly (e.g. PowerShell ToBase64String,
+// JS btoa, Python b64encode) and sent via echo/printf to `base64 -d | bash` (typically over SSH).
+// Any opaque hardcoded base64 payload, remote download piped into base64 -d, or nested base64
+// decoding still returns false so obfuscated_shell_exec continues to alert.
+func isInlinePlaintextBase64Transport(cmd string, decodeStart, decodeEnd int) bool {
+	matchText := cmd[decodeStart:decodeEnd]
+	if strings.Contains(matchText, "<<<") || strings.Count(strings.ToLower(matchText), "base64") > 1 {
+		return false
+	}
+	if reOpaqueBase64Token.MatchString(matchText) {
+		return false
+	}
+
+	before := cmd[:decodeStart]
+	if !reInlineBase64Encode.MatchString(before) {
+		return false
+	}
+
+	winStart := decodeStart - 240
+	if winStart < 0 {
+		winStart = 0
+	}
+	rawFeeder := strings.TrimRight(before[winStart:], " \t")
+	if !strings.HasSuffix(rawFeeder, "|") {
+		return false
+	}
+	rawFeeder = strings.TrimRight(rawFeeder[:len(rawFeeder)-1], " \t")
+
+	seg := rawFeeder
+	for _, sep := range []string{"\n", ";", "&&", "||", "|"} {
+		if idx := strings.LastIndex(seg, sep); idx >= 0 {
+			seg = seg[idx+len(sep):]
+		}
+	}
+
+	echoMatches := reEchoOrPrintf.FindAllStringIndex(seg, -1)
+	if len(echoMatches) == 0 {
+		return false
+	}
+	feedExpr := seg[echoMatches[len(echoMatches)-1][0]:]
+
+	if !reInlineEncodedFeed.MatchString(feedExpr) {
+		return false
+	}
+	if reDownloadTool.MatchString(feedExpr) || reExplicitURLHost.MatchString(feedExpr) {
+		return false
+	}
+	if reOpaqueBase64Token.MatchString(feedExpr) {
+		return false
+	}
+	return true
 }
 
 func extractExternalHostsFromCommand(cmd string) []string {
@@ -1143,6 +1599,9 @@ func normalizeAuditHost(raw string, explicitScheme bool) string {
 	}
 	if !explicitScheme {
 		if _, isFileExt := nonDomainFileExts[tld]; isFileExt {
+			return ""
+		}
+		if _, isKnownTLD := knownBareHostTLDs[tld]; !isKnownTLD {
 			return ""
 		}
 	}
