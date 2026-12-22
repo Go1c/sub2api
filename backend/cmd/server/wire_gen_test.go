@@ -70,9 +70,11 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		nil, // cnProviderBalanceCheck
 		nil, // codexVersionSync
 		nil, // claudeCodeVersionSync
+		nil, // proxyExpiry
 		subscriptionExpirySvc,
 		&service.UsageCleanupService{},
 		idempotencyCleanupSvc,
+		nil, // geminiCachedContent
 		&service.BatchImageCleanupService{},
 		nil, // batchImageWorker
 		pricingSvc,
@@ -99,6 +101,7 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		service.AccountErrorHistoryWiring{},
 		nil, // auditLog
 		nil, // upstreamBillingProbe
+		nil, // ollamaCloudUsage
 		nil, // opencodeGoUsage
 		nil, // promptAudit
 		nil, // openAIAutoReset
@@ -108,5 +111,6 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 
 	require.NotPanics(t, func() {
 		cleanup()
+		cleanup() // idempotent across drain + final cleanup
 	})
 }

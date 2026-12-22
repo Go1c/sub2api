@@ -404,6 +404,7 @@ export default {
       amount: '金额',
     },
     result: {
+      title: '支付结果',
       success: '支付成功',
       subscriptionSuccess: '订阅成功',
       processing: '支付处理中',

@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"net/http"
 	"strconv"
 	"testing"
 
@@ -167,4 +168,149 @@ func TestSanitizeGrokResponsesModelInputMapsAllItemAliasesAndRejectsConflicts(t 
 	require.NotEqual(t, secondCallID, thirdCallID)
 	require.NotEqual(t, secondCallID, ambiguousOutputID)
 	require.NotEqual(t, thirdCallID, ambiguousOutputID)
+}
+
+func TestSanitizeGrokResponsesModelInputPreservesGrokShellOutputImages(t *testing.T) {
+	body := []byte(`{"input":[
+		{"type":"function_call","call_id":"call_a","name":"read_file","arguments":"{}"},
+		{"type":"function_call","call_id":"call_b","name":"read_file","arguments":"{}"},
+		{"type":"function_call_output","call_id":"call_a","content":"Read image file: /tmp/a.png","images":[{"type":"image","url":"data:image/png;base64,QUE="}]},
+		{"type":"function_call_output","call_id":"call_b","content":"Read image file: /tmp/b.png","images":[{"type":"image","url":"data:image/jpeg;base64,QkI="}]}
+	]}`)
+
+	patched, err := sanitizeGrokResponsesModelInput(body)
+	require.NoError(t, err)
+	require.Equal(t, "function_call_output", gjson.GetBytes(patched, "input.2.type").String())
+	require.Equal(t, "Read image file: /tmp/a.png", gjson.GetBytes(patched, "input.2.output").String())
+	require.False(t, gjson.GetBytes(patched, "input.2.images").Exists())
+	require.Equal(t, "function_call_output", gjson.GetBytes(patched, "input.3.type").String())
+	require.Equal(t, "message", gjson.GetBytes(patched, "input.4.type").String())
+	require.Equal(t, "user", gjson.GetBytes(patched, "input.4.role").String())
+	require.Equal(t, "[Tool output media for call call_a]", gjson.GetBytes(patched, "input.4.content.0.text").String())
+	require.Equal(t, "input_image", gjson.GetBytes(patched, "input.4.content.1.type").String())
+	require.Equal(t, "data:image/png;base64,QUE=", gjson.GetBytes(patched, "input.4.content.1.image_url").String())
+	require.Equal(t, "[Tool output media for call call_b]", gjson.GetBytes(patched, "input.4.content.2.text").String())
+	require.Equal(t, "data:image/jpeg;base64,QkI=", gjson.GetBytes(patched, "input.4.content.3.image_url").String())
+}
+
+func TestSanitizeGrokResponsesModelInputPreservesGrok105StructuredOutputImages(t *testing.T) {
+	body := []byte(`{"input":[
+		{"type":"function_call","call_id":"call_read","name":"read_file","arguments":"{}"},
+		{"type":"function_call_output","call_id":"call_read","output":[
+			{"type":"input_text","text":"Read image file: /tmp/example.png"},
+			{"type":"input_image","detail":"auto","image_url":"data:image/png;base64,QUE="}
+		]}
+	]}`)
+
+	patched, err := sanitizeGrokResponsesModelInput(body)
+	require.NoError(t, err)
+	require.Equal(t, "function_call_output", gjson.GetBytes(patched, "input.1.type").String())
+	require.Equal(t, "Read image file: /tmp/example.png", gjson.GetBytes(patched, "input.1.output").String())
+	require.NotContains(t, gjson.GetBytes(patched, "input.1.output").String(), "base64")
+	require.Equal(t, "message", gjson.GetBytes(patched, "input.2.type").String())
+	require.Equal(t, "input_image", gjson.GetBytes(patched, "input.2.content.1.type").String())
+	require.Equal(t, "data:image/png;base64,QUE=", gjson.GetBytes(patched, "input.2.content.1.image_url").String())
+}
+
+func TestSanitizeGrokResponsesModelInputSkipsInvalidOutputImages(t *testing.T) {
+	body := []byte(`{"input":[
+		{"type":"function_call_output","call_id":"call_empty","output":"done","images":[{"type":"image","url":"data:image/png;base64,"},{}]},
+		{"role":"user","content":"continue"}
+	]}`)
+
+	patched, err := sanitizeGrokResponsesModelInput(body)
+	require.NoError(t, err)
+	require.Len(t, gjson.GetBytes(patched, "input").Array(), 2)
+	require.Equal(t, "function_call_output", gjson.GetBytes(patched, "input.0.type").String())
+	require.Equal(t, "message", gjson.GetBytes(patched, "input.1.type").String())
+}
+
+func TestPatchGrokResponsesBodyCombinesAdditionalToolsAndDropsOrphanControls(t *testing.T) {
+	body := []byte(`{
+		"input":[{"type":"additional_tools","tools":[{"type":"function","name":"lookup"}]},{"role":"user","content":"hi"}],
+		"tools":[{"type":"function","name":"lookup"}],
+		"tool_choice":"auto","parallel_tool_calls":true
+	}`)
+	patched, err := patchGrokResponsesBody(body, "grok-4.5")
+	require.NoError(t, err)
+	require.Equal(t, int64(1), gjson.GetBytes(patched, "tools.#").Int())
+	require.Equal(t, "lookup", gjson.GetBytes(patched, "tools.0.name").String())
+	require.Equal(t, "message", gjson.GetBytes(patched, "input.0.type").String())
+
+	withoutTools, err := patchGrokResponsesBody([]byte(`{"input":"hi","tool_choice":"auto","parallel_tool_calls":true}`), "grok-4.5")
+	require.NoError(t, err)
+	require.False(t, gjson.GetBytes(withoutTools, "tool_choice").Exists())
+	require.False(t, gjson.GetBytes(withoutTools, "parallel_tool_calls").Exists())
+
+	for _, malformedTools := range []string{"null", `{}`, `"invalid"`} {
+		malformedBody := []byte(`{"input":"hi","tools":` + malformedTools + `,"tool_choice":"auto","parallel_tool_calls":true}`)
+		patched, err := patchGrokResponsesBody(malformedBody, "grok-4.5")
+		require.NoError(t, err)
+		require.False(t, gjson.GetBytes(patched, "tool_choice").Exists(), string(patched))
+		require.False(t, gjson.GetBytes(patched, "parallel_tool_calls").Exists(), string(patched))
+	}
+}
+
+func TestSanitizeGrokCompactionReplayBodyPreservesVisibleSummary(t *testing.T) {
+	body := []byte(`{
+		"previous_response_id":"resp_stale",
+		"input":[{"type":"compaction","encrypted_content":"opaque","summary":[{"type":"summary_text","text":"visible history"}]},{"type":"message","role":"user","content":"continue"}]
+	}`)
+	patched, changed, err := sanitizeGrokCompactionReplayBody(body)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.False(t, gjson.GetBytes(patched, "previous_response_id").Exists())
+	require.False(t, gjson.GetBytes(patched, `input.#(type=="reasoning")`).Exists())
+	require.Contains(t, gjson.GetBytes(patched, "input.0.content.0.text").String(), "visible history")
+	require.Equal(t, "continue", gjson.GetBytes(patched, "input.1.content").String())
+	require.True(t, isGrokCompactionReplayDecodeError(http.StatusBadRequest, []byte(`{"error":{"message":"failed to deserialize compaction summary history"}}`)))
+	require.True(t, isGrokCompactionReplayDecodeError(http.StatusBadRequest, []byte(`{"error":{"type":"invalid_request_error"},"detail":"could not decode compaction blob"}`)))
+}
+
+func TestGrokStructuredErrorCandidatesDoNotShadowTopLevelMessages(t *testing.T) {
+	shadowedInvalidEncrypted := []byte(`{"code":"invalid-argument","error":{"type":"invalid_request_error"},"message":"Could not decrypt encrypted_content because it was modified"}`)
+	require.True(t, isGrokInvalidEncryptedContentResponse(http.StatusBadRequest, shadowedInvalidEncrypted))
+	require.True(t, isGrokCompactionReplayDecodeError(http.StatusBadRequest, []byte(`{"error":{"type":"invalid_request_error"},"message":"could not decode compaction history"}`)))
+}
+
+func TestGrokDecoderCompatibility422FailsOverWithoutCooldown(t *testing.T) {
+	body := []byte(`{"detail":"data did not match any variant of untagged enum ModelInput at input[3]"}`)
+	require.True(t, isGrokDecoderCompatibilityError(http.StatusUnprocessableEntity, body))
+	require.True(t, isGrokDecoderCompatibilityError(http.StatusUnprocessableEntity, []byte(`{"message":"could not decode ModelInput at input.3"}`)))
+	require.True(t, isGrokDecoderCompatibilityError(http.StatusUnprocessableEntity, []byte(`{"error":{"type":"invalid_request_error"},"message":"could not deserialize ModelInput at input[3]"}`)))
+	require.True(t, isGrokDecoderCompatibilityError(http.StatusUnprocessableEntity, []byte(`{"error":"Failed to deserialize the JSON body into the target type: messages[1]: data did not match any variant of untagged enum Content at line 1 column 6577"}`)))
+	require.True(t, (&OpenAIGatewayService{}).shouldFailoverGrokUpstreamError(http.StatusUnprocessableEntity, body))
+	decision := classifyGrokUpstreamFailure(http.StatusUnprocessableEntity, body, "grok-4.5")
+	require.False(t, decision.ShouldCooldown)
+	require.Equal(t, GrokFailureNone, decision.Class)
+
+	require.False(t, isGrokDecoderCompatibilityError(http.StatusUnprocessableEntity, []byte(`{"error":{"message":"invalid user parameter"}}`)))
+	require.False(t, isGrokDecoderCompatibilityError(http.StatusUnprocessableEntity, []byte(`{"error":"messages[1].content is required"}`)))
+	require.False(t, isGrokDecoderCompatibilityError(http.StatusBadRequest, body))
+}
+
+func TestSanitizeGrokResponsesModelInputEnsuresReasoningSummary(t *testing.T) {
+	body := []byte(`{"input":[
+		{"type":"message","role":"user","content":"hi"},
+		{"type":"reasoning","encrypted_content":"enc-missing-summary"},
+		{"type":"reasoning","encrypted_content":"enc-null-summary","summary":null},
+		{"type":"reasoning","encrypted_content":"enc-malformed-summary","summary":"invalid"},
+		{"type":"reasoning","encrypted_content":"enc-keep-summary","summary":[{"type":"summary_text","text":"keep"}]},
+		{"type":"message","role":"user","content":"again"}
+	]}`)
+
+	patched, err := patchGrokResponsesBody(body, "grok-4.7")
+	require.NoError(t, err)
+
+	require.Equal(t, "enc-missing-summary", gjson.GetBytes(patched, "input.1.encrypted_content").String())
+	require.JSONEq(t, `[]`, gjson.GetBytes(patched, "input.1.summary").Raw)
+
+	require.Equal(t, "enc-null-summary", gjson.GetBytes(patched, "input.2.encrypted_content").String())
+	require.JSONEq(t, `[]`, gjson.GetBytes(patched, "input.2.summary").Raw)
+
+	require.Equal(t, "enc-malformed-summary", gjson.GetBytes(patched, "input.3.encrypted_content").String())
+	require.JSONEq(t, `[]`, gjson.GetBytes(patched, "input.3.summary").Raw)
+
+	require.Equal(t, "enc-keep-summary", gjson.GetBytes(patched, "input.4.encrypted_content").String())
+	require.JSONEq(t, `[{"type":"summary_text","text":"keep"}]`, gjson.GetBytes(patched, "input.4.summary").Raw)
 }

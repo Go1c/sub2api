@@ -38,7 +38,9 @@ func NewAPIKeyAuthMiddleware(apiKeyService *service.APIKeyService, subscriptionS
 // （允许过期/配额耗尽/零余额的 Key 查询用量或发现可用模型）。
 func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscriptionService *service.SubscriptionService, cfg *config.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		billingInfoRequest := isGatewayUsagePath(c.Request.URL.Path) || isGatewayModelsListPath(c.Request.Method, c.Request.URL.Path)
+		billingInfoRequest := isGatewayUsagePath(c.Request.URL.Path) ||
+			c.Request.URL.Path == "/v1/sub2api/billing" ||
+			isGatewayModelsListPath(c.Request.Method, c.Request.URL.Path)
 		// ── 1. 提取 API Key ──────────────────────────────────────────
 		if rejectInvalidAuthAbuse(c, apiKeyService) {
 			AbortWithError(c, http.StatusTooManyRequests, "INVALID_AUTH_RATE_LIMITED", "Too many invalid authentication attempts; retry later")
@@ -196,9 +198,11 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 
 		// ── 5. 加载可消费订阅（用户级额度池，不再依赖分组 subscription_type） ──
 
-		// skipBilling: usage / 模型目录 / 异步生图任务轮询只需鉴权，跳过所有计费执行
+		// skipBilling: usage / 模型目录 / 异步生图任务轮询 / staged file 删除只需鉴权，跳过所有计费执行
 		skipBilling := isGatewayUsagePath(c.Request.URL.Path) ||
+			billingInfoRequest ||
 			isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) ||
+			isStagedFileDelete(c.Request.Method, c.Request.URL.Path) ||
 			isGatewayModelsListPath(c.Request.Method, c.Request.URL.Path)
 
 		var subscription *service.UserSubscription
@@ -324,6 +328,8 @@ func isOpenAICompatibleAPIKeyRequest(c *gin.Context) bool {
 		"/openai/v1/responses",
 		"/responses",
 		"/backend-api/codex/responses",
+		"/v1/files",
+		"/files",
 	} {
 		if path == root || strings.HasPrefix(path, root+"/") {
 			return true
@@ -332,6 +338,12 @@ func isOpenAICompatibleAPIKeyRequest(c *gin.Context) bool {
 	return false
 }
 
+func isStagedFileDelete(method, path string) bool {
+	if method != http.MethodDelete {
+		return false
+	}
+	return strings.HasPrefix(path, "/v1/files/") || strings.HasPrefix(path, "/files/")
+}
 // GetAPIKeyFromContext 从上下文中获取API key
 func GetAPIKeyFromContext(c *gin.Context) (*service.APIKey, bool) {
 	value, exists := c.Get(string(ContextKeyAPIKey))
