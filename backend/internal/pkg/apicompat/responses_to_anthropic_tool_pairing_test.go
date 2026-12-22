@@ -163,3 +163,55 @@ func TestAnthropicPairing_SingleCall(t *testing.T) {
 	require.True(t, hasToolUse(parseContentBlocks(msgs[1].Content), "call_A"))
 	require.True(t, hasToolResult(parseContentBlocks(msgs[2].Content), "call_A"))
 }
+
+func TestResponsesToAnthropicPreservesImageURLs(t *testing.T) {
+	msgs := convertAnthropic(t, `[
+		{"type":"message","role":"user","content":[
+			{"type":"input_text","text":"describe"},
+			{"type":"input_image","image_url":"https://example.test/scan.png?x=1&y=2"},
+			{"type":"input_image","image_url":"data:image/png;base64,YQ=="}
+		]},
+		{"type":"function_call","call_id":"call_A","name":"view_image","arguments":"{}"},
+		{"type":"function_call_output","call_id":"call_A","output":[
+			{"type":"input_image","image_url":"https://example.test/result.jpg"}
+		]}
+	]`)
+	require.Len(t, msgs, 3)
+	require.JSONEq(t, `[
+		{"type":"text","text":"describe"},
+		{"type":"image","source":{"type":"url","url":"https://example.test/scan.png?x=1&y=2"}},
+		{"type":"image","source":{"type":"base64","media_type":"image/png","data":"YQ=="}}
+	]`, string(msgs[0].Content))
+	blocks := parseContentBlocks(msgs[2].Content)
+	require.Len(t, blocks, 1)
+	require.JSONEq(t, `[{"type":"image","source":{"type":"url","url":"https://example.test/result.jpg"}}]`, string(blocks[0].Content))
+	for _, invalid := range []string{"", "file:///tmp/file", "/local.png", "https://", "not an image", "data:image/png,broken"} {
+		require.Nil(t, responsesImageSource(invalid))
+	}
+	require.Nil(t, dataURIToAnthropicFileSource("https://example.test/document.pdf"))
+}
+
+func TestResponsesToAnthropic_FunctionOutputContentArray(t *testing.T) {
+	msgs := convertAnthropic(t, `[
+		{"type":"function_call","call_id":"call_A","name":"view_image","arguments":"{}"},
+		{"type":"function_call_output","call_id":"call_A","output":[
+			{"type":"input_text","text":"image loaded"},
+			{"type":"input_image","image_url":"data:image/png;base64,YQ=="}
+		]}
+	]`)
+
+	require.Len(t, msgs, 2)
+	resultBlocks := parseContentBlocks(msgs[1].Content)
+	require.Len(t, resultBlocks, 1)
+	require.Equal(t, "tool_result", resultBlocks[0].Type)
+
+	var content []AnthropicContentBlock
+	require.NoError(t, json.Unmarshal(resultBlocks[0].Content, &content))
+	require.Len(t, content, 2)
+	require.Equal(t, "text", content[0].Type)
+	require.Equal(t, "image loaded", content[0].Text)
+	require.Equal(t, "image", content[1].Type)
+	require.NotNil(t, content[1].Source)
+	require.Equal(t, "image/png", content[1].Source.MediaType)
+	require.Equal(t, "YQ==", content[1].Source.Data)
+}

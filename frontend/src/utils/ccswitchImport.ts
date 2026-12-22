@@ -4,8 +4,12 @@ import { buildCodexApiKeyAuthConfig } from '@/utils/codexAuthConfig'
 export const OPENAI_CC_SWITCH_CODEX_MODEL = 'gpt-6.1-sol'
 export const GROK_CC_SWITCH_MODEL = 'grok-4.5'
 
+function withoutTrailingSlashes(baseUrl: string): string {
+  return baseUrl.replace(/\/+$/, '')
+}
+
 function withV1Endpoint(baseUrl: string): string {
-  const normalizedBaseUrl = baseUrl.replace(/\/+$/, '')
+  const normalizedBaseUrl = withoutTrailingSlashes(baseUrl)
   return normalizedBaseUrl.endsWith('/v1') ? normalizedBaseUrl : `${normalizedBaseUrl}/v1`
 }
 
@@ -42,6 +46,26 @@ export function resolveCcSwitchImportConfig(
         app: 'codex',
         endpoint: baseUrl,
         model: OPENAI_CC_SWITCH_CODEX_MODEL
+      }
+    case 'composite':
+      // Composite keys serve /v1/messages, /v1/responses and /v1beta, so the
+      // client chosen in the import dialog decides the CC Switch app.
+      if (clientType === 'gemini') {
+        return {
+          app: 'gemini',
+          endpoint: baseUrl
+        }
+      }
+      if (clientType === 'codex-http' || clientType === 'codex-websocket') {
+        return {
+          app: 'codex',
+          endpoint: withoutTrailingSlashes(baseUrl),
+          model: OPENAI_CC_SWITCH_CODEX_MODEL
+        }
+      }
+      return {
+        app: 'claude',
+        endpoint: baseUrl
       }
     case 'gemini':
       return {

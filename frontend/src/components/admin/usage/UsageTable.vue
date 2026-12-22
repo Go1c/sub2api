@@ -622,15 +622,6 @@ import { useAppStore } from '@/stores/app'
 
 const appStore = useAppStore()
 
-const sentUpstreamModel = (row: AdminUsageLog): string => row.upstream_model?.trim() || row.model?.trim() || ''
-
-const normalizeModelVariant = (model: string): string => model
-  .trim()
-  .toLowerCase()
-  .replace(/-latest$/, '')
-  .replace(/-\d{4}-\d{2}-\d{2}$/, '')
-  .replace(/-\d{8}$/, '')
-
 const copyIdentifier = async (value: string, copiedMessage: string) => {
   try {
     await navigator.clipboard.writeText(value)
@@ -646,24 +637,6 @@ const copyIdentifier = async (value: string, copiedMessage: string) => {
 
 
 const copiedRequestId = ref<string | null>(null)
-
-const hasReasoningEffortMapping = (row: AdminUsageLog): boolean => {
-  const requested = row.reasoning_effort?.trim() || ''
-  const forwarded = row.upstream_reasoning_effort?.trim() || ''
-  return requested !== '' && forwarded !== '' && !reasoningEffortValuesEqual(requested, forwarded)
-}
-
-const isLikelyModelVariant = (row: AdminUsageLog): boolean => {
-  const sent = sentUpstreamModel(row)
-  const response = row.upstream_response_model?.trim() || ''
-  return sent !== '' && response !== '' && normalizeModelVariant(sent) === normalizeModelVariant(response)
-}
-
-const modelAuditTitle = (row: AdminUsageLog): string => [
-  `${t('usage.requestedModel')}: ${row.model || '-'}`,
-  `${t('usage.sentUpstreamModel')}: ${sentUpstreamModel(row) || '-'}`,
-  `${t('usage.upstreamResponseModel')}: ${row.upstream_response_model || '-'}`,
-].join('\n')
 
 const copyRequestId = (requestId: string) => copyIdentifier(requestId, t('admin.usage.requestIdCopied'))
 
@@ -704,6 +677,49 @@ const showUpstreamEndpoint = props.showUpstreamEndpoint
 const ipGeoBatchLoading = ref(false)
 
 const showIpGeoToolbar = computed(() => props.columns.some((col) => col.key === 'ip_address'))
+
+const hasReasoningEffortMapping = (row: AdminUsageLog): boolean => {
+  const requested = row.reasoning_effort?.trim() || ''
+  const forwarded = row.upstream_reasoning_effort?.trim() || ''
+  return requested !== '' && forwarded !== '' && !reasoningEffortValuesEqual(requested, forwarded)
+}
+
+const sentUpstreamModel = (row: AdminUsageLog): string => row.upstream_model?.trim() || row.model?.trim() || ''
+
+const normalizeModelVariant = (model: string): string => model
+  .trim()
+  .toLowerCase()
+  .replace(/-latest$/, '')
+  .replace(/-\d{4}-\d{2}-\d{2}$/, '')
+  .replace(/-\d{8}$/, '')
+
+const GEMINI_THINKING_TIER_SUFFIX = /-(minimal|low|medium|high|xhigh|max|tiered)$/
+
+const normalizeAuditModelName = (model: string): string => model.trim().toLowerCase().replace(/^models\//, '')
+
+// Antigravity reports the base Gemini model (gemini-4-neon) for tier IDs such as
+// gemini-4-neon-high. The backend no longer flags this pair; this keeps rows recorded
+// before that fix classified as a variant rather than a different model.
+const isGeminiThinkingTierBaseResponse = (sent: string, response: string): boolean => {
+  const sentName = normalizeAuditModelName(sent)
+  if (!sentName.startsWith('gemini-') || !GEMINI_THINKING_TIER_SUFFIX.test(sentName)) return false
+  const base = sentName.replace(GEMINI_THINKING_TIER_SUFFIX, '')
+  return base !== 'gemini' && base === normalizeAuditModelName(response)
+}
+
+const isLikelyModelVariant = (row: AdminUsageLog): boolean => {
+  const sent = sentUpstreamModel(row)
+  const response = row.upstream_response_model?.trim() || ''
+  if (sent === '' || response === '') return false
+  return normalizeModelVariant(sent) === normalizeModelVariant(response) ||
+    isGeminiThinkingTierBaseResponse(sent, response)
+}
+
+const modelAuditTitle = (row: AdminUsageLog): string => [
+  `${t('usage.requestedModel')}: ${row.model || '-'}`,
+  `${t('usage.sentUpstreamModel')}: ${sentUpstreamModel(row) || '-'}`,
+  `${t('usage.upstreamResponseModel')}: ${row.upstream_response_model || '-'}`,
+].join('\n')
 
 const currentPageIps = computed(() =>
   Array.from(new Set(props.data.map((row) => row.ip_address).filter((ip): ip is string => Boolean(ip))))

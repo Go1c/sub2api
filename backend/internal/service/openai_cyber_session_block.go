@@ -34,9 +34,22 @@ type CyberSessionBlock struct {
 }
 
 // CyberSessionExplicitBlockKey returns an inexpensive exact key when the
-// client supplies a stable session signal.
+// client supplies a stable session signal (OpenAI session headers /
+// prompt_cache_key, or Claude Code X-Claude-Code-Session-Id / structured
+// metadata.user_id session UUID).
 func CyberSessionExplicitBlockKey(apiKeyID int64, c *gin.Context, body []byte) string {
-	return hashCyberSessionBlockKey(apiKeyID, explicitOpenAISessionID(c, body))
+	sessionID := explicitOpenAISessionID(c, body)
+	if sessionID == "" {
+		sessionID = ClaudeCodeSessionIDFromHeader(c)
+	}
+	if sessionID == "" && len(body) > 0 {
+		if rawUserID := strings.TrimSpace(openAIRequestPayloadView(body).Get("metadata.user_id").String()); rawUserID != "" {
+			if parsed := ParseMetadataUserID(rawUserID); parsed != nil && strings.TrimSpace(parsed.SessionID) != "" {
+				sessionID = strings.TrimSpace(parsed.SessionID)
+			}
+		}
+	}
+	return hashCyberSessionBlockKey(apiKeyID, sessionID)
 }
 
 // CyberSessionScopeKey is a coarse, non-blocking fingerprint used only to
@@ -146,18 +159,81 @@ func (s *OpenAIGatewayService) FindCyberSessionBlockedForRequest(ctx context.Con
 	return key
 }
 
-// CyberSessionBlockKey 派生会话屏蔽 key：仅用显式会话标识（header
-// session_id/conversation_id 或 body prompt_cache_key），混入 apiKeyID 隔离后
-// sha256。无显式标识返回空串——调用方必须放行（粒度决策：不退化到
-// user/apikey/内容派生）。
-func CyberSessionBlockKey(apiKeyID int64, c *gin.Context, body []byte) string {
-	raw := explicitOpenAISessionID(c, body)
-	if raw == "" {
+func (s *GatewayService) cyberSessionBlockStore() CyberSessionBlockStore {
+	if s == nil || s.cache == nil {
+		return nil
+	}
+	store, ok := s.cache.(CyberSessionBlockStore)
+	if !ok {
+		return nil
+	}
+	return store
+}
+
+// CyberSessionBlockRuntime returns (enabled, ttl) for Anthropic/generic gateway paths.
+func (s *GatewayService) CyberSessionBlockRuntime(ctx context.Context) (bool, time.Duration) {
+	if s == nil || s.settingService == nil {
+		return false, time.Hour
+	}
+	return s.settingService.GetCyberSessionBlockRuntime(ctx)
+}
+
+// CyberPolicyLogOnly reports whether the API key owner is on the cyber/safeguard allowlist.
+func (s *GatewayService) CyberPolicyLogOnly(ctx context.Context, apiKey *APIKey) bool {
+	return s != nil && apiKey != nil && s.settingService != nil && s.settingService.IsCyberPolicyUserAllowlisted(ctx, apiKey.UserID)
+}
+
+// MarkCyberSessionBlocked writes a blocked session entry from Anthropic/generic gateway paths.
+func (s *GatewayService) MarkCyberSessionBlocked(ctx context.Context, block CyberSessionBlock) {
+	if s == nil || len(block.Keys) == 0 {
+		return
+	}
+	enabled, ttl := s.CyberSessionBlockRuntime(ctx)
+	if !enabled {
+		return
+	}
+	store := s.cyberSessionBlockStore()
+	if store == nil {
+		return
+	}
+	if err := store.SetCyberSessionBlocked(ctx, block, ttl); err != nil {
+		logger.LegacyPrintf("service.gateway", "cyber session block write failed: err=%v", err)
+	}
+}
+
+// FindCyberSessionBlockedForRequest checks whether the session is locally blocked on Anthropic/generic gateway paths.
+func (s *GatewayService) FindCyberSessionBlockedForRequest(ctx context.Context, apiKeyID int64, c *gin.Context, body []byte, clientIP, userAgent string) string {
+	enabled, _ := s.CyberSessionBlockRuntime(ctx)
+	if !enabled {
 		return ""
 	}
-	// 屏蔽 key 是安全派生：不做账号级指纹收敛（否则 session/full 模式下
-	// 全账号会话塌缩为同一 key），保持 apiKeyID 隔离语义。
-	isolated := isolateOpenAISessionID(apiKeyID, raw)
-	sum := sha256.Sum256([]byte(isolated))
-	return hex.EncodeToString(sum[:])
+	store := s.cyberSessionBlockStore()
+	if store == nil {
+		return ""
+	}
+	if explicitKey := CyberSessionExplicitBlockKey(apiKeyID, c, body); explicitKey != "" {
+		key, err := store.FindCyberSessionBlocked(ctx, []string{explicitKey})
+		if err != nil {
+			logger.LegacyPrintf("service.gateway", "cyber explicit session read failed: err=%v", err)
+			return ""
+		}
+		if key != "" {
+			return key
+		}
+	}
+	lengths, err := store.CyberSessionTranscriptLengths(ctx, apiKeyID, CyberSessionScopeKey(apiKeyID, clientIP, userAgent))
+	if err != nil {
+		logger.LegacyPrintf("service.gateway", "cyber session scope read failed: err=%v", err)
+		return ""
+	}
+	keys := cyberSessionTranscriptKeysAt(apiKeyID, body, lengths)
+	if len(keys) == 0 {
+		return ""
+	}
+	key, err := store.FindCyberSessionBlocked(ctx, keys)
+	if err != nil {
+		logger.LegacyPrintf("service.gateway", "cyber session block batch read failed: err=%v", err)
+		return ""
+	}
+	return key
 }

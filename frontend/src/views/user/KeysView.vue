@@ -1572,7 +1572,6 @@ const showResetQuotaDialog = ref(false)
 const showResetRateLimitDialog = ref(false)
 const showUseKeyModal = ref(false)
 const showColumnDropdown = ref(false)
-
 const selectedKey = ref<ApiKey | null>(null)
 const copiedKeyId = ref<number | null>(null)
 const groupSelectorKeyId = ref<number | null>(null)
@@ -2296,7 +2295,6 @@ const resetRateLimitUsage = async () => {
     appStore.showError(errorMsg)
   }
 }
-
 
 function formatResetTime(resetAt: string | null): string {
   if (!resetAt) return ''

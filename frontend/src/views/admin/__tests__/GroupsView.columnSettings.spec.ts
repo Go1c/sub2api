@@ -108,6 +108,7 @@ const createGroup = (overrides: Partial<AdminGroup> = {}): AdminGroup => ({
   image_price_1k: null,
   image_price_2k: null,
   image_price_4k: null,
+  image_price_8k: null,
   allow_batch_image_generation: false,
   batch_image_discount_multiplier: 0.5,
   batch_image_hold_multiplier: 0.6,
